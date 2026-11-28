@@ -1,68 +1,78 @@
-import { useState } from 'react';
-import { About } from './components/About';
-import { EstimatePanel } from './components/EstimatePanel';
-import { SearchPanel } from './components/SearchPanel';
-import { ServerBanner } from './components/ServerStatus';
+import { useCallback, useEffect, useState } from 'react';
+import { api, type City, type ModelInfo } from './api';
+import { Listings } from './components/Listings';
+import { EMPTY_FILTERS, filtersFromUrl, type Filters } from './lib/filters';
+import { Method } from './components/Method';
+import { RentSentence, type ListingFilterRequest } from './components/RentSentence';
 import { useServerStatus } from './hooks/useServerStatus';
-
-type Tab = 'search' | 'estimate';
+import { DEFAULT_TYPICAL_ERROR } from './lib/rent';
 
 export default function App() {
   const { status, retry } = useServerStatus();
   const ready = status === 'ready';
-  const [tab, setTab] = useState<Tab>(() =>
-    new URLSearchParams(window.location.search).get('tab') === 'estimate' ? 'estimate' : 'search',
-  );
+  const [filters, setFilters] = useState<Filters>(filtersFromUrl);
+  const [locations, setLocations] = useState<Record<City, string[]> | null>(null);
+  const [info, setInfo] = useState<ModelInfo | null>(null);
 
-  const switchTab = (t: Tab) => {
-    setTab(t);
-    window.history.replaceState(null, '', t === 'estimate' ? '?tab=estimate' : window.location.pathname);
-  };
+  useEffect(() => {
+    if (!ready) return;
+    api.locations().then(setLocations).catch(() => setLocations(null));
+    api.modelInfo().then(setInfo).catch(() => setInfo(null));
+  }, [ready]);
+
+  const typicalError = info?.typical_error_pct ?? DEFAULT_TYPICAL_ERROR;
+
+  const showListings = useCallback((f: ListingFilterRequest) => {
+    setFilters({ ...EMPTY_FILTERS, city: f.city, locality: f.locality, bhk: f.bhk, furnishing: f.furnishing, area: f.area, sort: 'value' });
+    requestAnimationFrame(() => document.getElementById('listings')?.scrollIntoView({ behavior: 'smooth' }));
+  }, []);
 
   return (
     <>
-      <header className="site-header">
-        <div className="container header-inner">
-          <a className="logo" href="/" aria-label="Room Finder home">
-            <span aria-hidden="true">🏠</span> Room Finder
+      <a className="skip-link" href="#listings">
+        Skip to listings
+      </a>
+      <header className="masthead">
+        <div className="wrap masthead-inner">
+          <a className="wordmark" href="/">
+            Room Finder
           </a>
-          <nav className="tabs" aria-label="Sections">
-            <button className={tab === 'search' ? 'active' : ''} onClick={() => switchTab('search')}>
-              Find a room
-            </button>
-            <button className={tab === 'estimate' ? 'active' : ''} onClick={() => switchTab('estimate')}>
-              Estimate rent
-            </button>
+          <nav aria-label="Page">
+            <a href="#listings">Listings</a>
+            <a href="#method">How it works</a>
+            <a href="https://github.com/Manoj-Dewda/Room-Finder" target="_blank" rel="noopener noreferrer">
+              Source
+            </a>
           </nav>
         </div>
       </header>
 
-      <ServerBanner status={status} retry={retry} />
-
-      <main className="container">
-        <div className="hero">
-          <h1>{tab === 'search' ? 'Find a rental in Lucknow or Noida' : 'What should this flat rent for?'}</h1>
-          <p className="muted">
-            {tab === 'search'
-              ? 'Search about 4,200 real listings by area, project and budget.'
-              : 'Get a data-driven rent estimate before you negotiate.'}
-          </p>
+      {status === 'down' && (
+        <div className="alert" role="alert">
+          <div className="wrap">
+            The server didn't respond.{' '}
+            <button className="text-button" onClick={retry}>
+              Try again
+            </button>
+          </div>
         </div>
+      )}
 
-        {tab === 'search' ? <SearchPanel serverReady={ready} /> : <EstimatePanel serverReady={ready} />}
-
-        <About serverReady={ready} />
+      <main className="wrap">
+        <RentSentence ready={ready} locations={locations} typicalError={typicalError} onShowListings={showListings} />
+        <Listings ready={ready} typicalError={typicalError} filters={filters} setFilters={setFilters} />
+        <Method info={info} />
       </main>
 
-      <footer className="site-footer">
-        <div className="container">
-          <p className="muted">
-            Built by Manoj Dewda ·{' '}
+      <footer className="colophon">
+        <div className="wrap colophon-inner">
+          <p>
+            Built by Manoj Dewda with React, Flask and scikit-learn.{' '}
             <a href="https://github.com/Manoj-Dewda/Room-Finder" target="_blank" rel="noopener noreferrer">
-              Source on GitHub
-            </a>{' '}
-            · Listing data scraped from public rental listings for a portfolio project.
+              Code on GitHub
+            </a>
           </p>
+          <p className="muted">Listing data and photos come from public rental ads on housing.com.</p>
         </div>
       </footer>
     </>

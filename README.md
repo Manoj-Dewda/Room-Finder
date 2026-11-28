@@ -1,9 +1,11 @@
 # Room Finder
 
-Search about 4,200 real rental listings in Lucknow and Noida, and get a
-machine-learning estimate of what a flat should rent for.
+Is that rent fair? Room Finder estimates what a flat in Lucknow or Noida should
+rent for, and marks every one of 4,196 real listings as below, around or above
+what similar flats ask.
 
-**Live API:** https://room-finder-api.onrender.com
+**Live site:** https://room-finder-ruby.vercel.app ·
+**API:** https://room-finder-api.onrender.com
 (free hosting: the first request after an idle spell takes up to a minute)
 
 **Stack:** React + TypeScript (Vite) · Flask · scikit-learn · pandas · pytest ·
@@ -11,17 +13,23 @@ GitHub Actions · Vercel (frontend) · Render (API)
 
 ## Features
 
-- **Search listings:** filter by city, area or project name and budget, with
-  pagination, photo cards and a details view (amenities, deposit, floor and
-  furnishing, link to the original listing). Filters live in the URL, so
-  searches can be shared.
-- **Rent estimate:** pick a locality, size and furnishing and get a predicted
-  monthly rent. Localities with too little data are flagged as low-confidence
-  instead of returning a falsely precise number.
-- **Honest accuracy:** the site shows the model's cross-validated error next to
-  a simple baseline.
-- **Built for free hosting:** the frontend detects a sleeping API and shows a
-  "waking up" banner instead of hanging.
+- **Rent check as a sentence.** "A *2 BHK* in *Gomti Nagar*, *Lucknow*,
+  *semi-furnished*, around *1000* sq ft, should rent for about ₹13,700 a month."
+  Every italic word is a control and the estimate updates live. Below it, a dot
+  histogram plots the real asking rents of flats of similar size in that locality
+  against the model's typical range.
+- **Fair-rent gauge on every listing.** Each asking rent is compared with an
+  *out-of-fold* estimate (from a model that never saw that listing) and labelled
+  below, typical or above, but only when the gap exceeds the model's own typical
+  error.
+- **Search that matches how people rent:** city, locality, area or building
+  name, BHK, size range, budget, and a "best value first" sort. Filters live in
+  the URL, so searches can be shared.
+- **Listing details** in a drawer: amenities, deposit, floor, lease type and a
+  link to the original ad.
+- **Built for free hosting:** the site detects a sleeping API and says so
+  instead of hanging. Accessible (axe: no WCAG A/AA violations), keyboard
+  navigable, responsive, dark mode.
 
 ## Architecture
 
@@ -36,25 +44,33 @@ React SPA (Vercel)  ──HTTPS/JSON──▶  Flask API (Render, gunicorn)
 | `frontend/` | React + TypeScript app (Vite). `src/api.ts` is the typed API client. |
 | `app.py` | Flask API: search, details, locations, prediction, health. |
 | `rent_model.py` | Feature engineering and model pipeline, shared by training and serving. |
-| `train.py` | Trains the model, runs cross-validation, writes `rent_model.joblib` + `model_metadata.json`. |
+| `train.py` | Trains the model, runs cross-validation, writes the model, metadata and out-of-fold estimates. |
 | `tests/` | pytest suite for the API, validation and model code. |
 
 ## The model
 
-A scikit-learn `Pipeline`: one-hot encoded city, locality and furnishing plus
-BHK and area, feeding a random forest trained on `log(rent)` (rents are
-right-skewed). Training and serving share one pipeline object, so there is no
-train/serve skew. Duplicate listings are removed before the cross-validation
-split, so near-identical rows can't leak between folds.
+A scikit-learn `Pipeline`: one-hot encoded city, locality and furnishing, plus
+BHK and area, feeding gradient-boosted trees (`HistGradientBoostingRegressor`)
+trained on `log(rent)`. The trees are **monotonic** in area and BHK: a bigger
+flat can never get a lower estimate. An earlier random forest memorised exact
+square-footage values (1,000 → 1,050 → 1,100 sq ft gave ₹12.6k → ₹15.3k →
+₹13.5k), which the live estimator made obvious; the constrained model removed
+that and was slightly more accurate on average.
+
+Training and serving share one pipeline object, so there is no train/serve
+skew. Duplicate listings are removed before the cross-validation split so
+near-identical rows can't leak between folds, and the per-listing estimates the
+app shows are out-of-fold predictions.
 
 5-fold cross-validated accuracy on 4,196 de-duplicated listings:
 
-| | Mean abs. error | Median abs. error | R² |
-|---|---|---|---|
-| Random forest pipeline | ₹6,591 | ₹3,036 | 0.81 |
-| Baseline: city median ₹/sq.ft × area | ₹10,009 | ₹5,671 | 0.67 |
+| | Mean abs. error | Median abs. error | Median abs. % error | R² |
+|---|---|---|---|---|
+| Monotonic gradient boosting | ₹6,498 | ₹3,205 | 12.4% | 0.82 |
+| Baseline: city median ₹/sq.ft × area | ₹10,009 | ₹5,671 | 22.1% | 0.67 |
 
-Retrain with `python train.py`; it is deterministic.
+`python train.py` retrains deterministically and writes `rent_model.joblib`
+(~1 MB), `model_metadata.json` and `listing_estimates.csv`.
 
 ## Run locally
 
@@ -91,7 +107,8 @@ GitHub Actions runs both on every push and pull request.
 
 | Endpoint | Description |
 |---|---|
-| `GET /search` | `location` (case-insensitive literal substring), `city`, `budget` (max rent, 10% buffer), `page`, `limit` (max 50). |
+| `GET /search` | `location` (case-insensitive literal substring), `locality` (exact), `city`, `bhk` (1-3, or 4 for 4+), `min_area`/`max_area`, `budget` (max rent, 10% buffer), `sort` (`price_asc`, `price_desc`, `value`), `page`, `limit` (max 50). Results include the out-of-fold `estimate`. |
+| `GET /comparables` | Every asking rent for `city` + `locality` (+ `bhk`, `min_area`, `max_area`), sorted. |
 | `GET /property-details?id=<id>` | Details for a listing; 404 if none could be matched reliably (about 1%). |
 | `GET /locations` | `{city: [localities]}` the model supports. |
 | `POST /predict` | JSON or form: `city`, `location`, `bhk` (1-20), `area` (50-20000 sq.ft), optional `furnishing`. 400 for bad input, 422 for an unknown locality (with suggestions). |
