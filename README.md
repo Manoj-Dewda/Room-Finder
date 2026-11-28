@@ -1,116 +1,135 @@
 # Room Finder
 
-Search rental listings in Lucknow and Noida, and get an estimated monthly rent
-for a property. Flask API backed by CSV data and a scikit-learn model.
+Search about 4,200 real rental listings in Lucknow and Noida, and get a
+machine-learning estimate of what a flat should rent for.
 
-## Setup
+**Live API:** https://room-finder-api.onrender.com
+(free hosting: the first request after an idle spell takes up to a minute)
 
-Use Python 3.10 or 3.11 (the pinned `pandas==1.5.3` / `numpy==1.24.3` have no
-wheels for newer Pythons).
+**Stack:** React + TypeScript (Vite) · Flask · scikit-learn · pandas · pytest ·
+GitHub Actions · Vercel (frontend) · Render (API)
+
+## Features
+
+- **Search listings:** filter by city, area or project name and budget, with
+  pagination, photo cards and a details view (amenities, deposit, floor and
+  furnishing, link to the original listing). Filters live in the URL, so
+  searches can be shared.
+- **Rent estimate:** pick a locality, size and furnishing and get a predicted
+  monthly rent. Localities with too little data are flagged as low-confidence
+  instead of returning a falsely precise number.
+- **Honest accuracy:** the site shows the model's cross-validated error next to
+  a simple baseline.
+- **Built for free hosting:** the frontend detects a sleeping API and shows a
+  "waking up" banner instead of hanging.
+
+## Architecture
+
+```
+React SPA (Vercel)  ──HTTPS/JSON──▶  Flask API (Render, gunicorn)
+                                      ├─ listings: pandas DataFrame, loaded once
+                                      └─ rent model: sklearn Pipeline (joblib)
+```
+
+| Path | What it is |
+|---|---|
+| `frontend/` | React + TypeScript app (Vite). `src/api.ts` is the typed API client. |
+| `app.py` | Flask API: search, details, locations, prediction, health. |
+| `rent_model.py` | Feature engineering and model pipeline, shared by training and serving. |
+| `train.py` | Trains the model, runs cross-validation, writes `rent_model.joblib` + `model_metadata.json`. |
+| `tests/` | pytest suite for the API, validation and model code. |
+
+## The model
+
+A scikit-learn `Pipeline`: one-hot encoded city, locality and furnishing plus
+BHK and area, feeding a random forest trained on `log(rent)` (rents are
+right-skewed). Training and serving share one pipeline object, so there is no
+train/serve skew. Duplicate listings are removed before the cross-validation
+split, so near-identical rows can't leak between folds.
+
+5-fold cross-validated accuracy on 4,196 de-duplicated listings:
+
+| | Mean abs. error | Median abs. error | R² |
+|---|---|---|---|
+| Random forest pipeline | ₹6,591 | ₹3,036 | 0.81 |
+| Baseline: city median ₹/sq.ft × area | ₹10,009 | ₹5,671 | 0.67 |
+
+Retrain with `python train.py`; it is deterministic.
+
+## Run locally
+
+Backend (Python 3.11; the pinned pandas/numpy have no wheels for newer versions):
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-python app.py                  # http://127.0.0.1:5000
+python app.py                      # http://127.0.0.1:5000
 ```
 
-Environment variables: `FLASK_DEBUG=1` (off by default), `HOST` (default
-`127.0.0.1`), `PORT` (default `5000`), `CORS_ORIGINS` (comma-separated allowed
-frontend origins, default `*`), `WEB_CONCURRENCY` (gunicorn workers, default 1),
-`WEB_THREADS` (threads per worker, default 4), `TRUSTED_PROXY_HOPS` (proxies in
-front of the app whose `X-Forwarded-For` entry to trust, default 1; `render.yaml` sets 2).
-In production the `Procfile` runs `gunicorn app:app --config gunicorn.conf.py`.
-`GET /health` is the health-check endpoint (503 if the listing data failed to load).
+Frontend (Node 22):
 
-## Deploy (free) on Render
+```bash
+cd frontend
+npm install
+npm run dev                        # http://localhost:5173, uses the local API
+```
 
-The API is a long-running Flask process that loads a pandas/scikit-learn model
-(~270 MB RAM), so it fits a Render free web service. Vercel and Netlify suit a
-static or JS frontend, not this API.
+The frontend reads the API address from `VITE_API_URL`
+(`frontend/.env.development` points at the local API; production defaults to
+the Render URL).
 
-1. Push this repo to GitHub.
-2. On [render.com](https://render.com): **New → Blueprint**, pick the repo.
-   `render.yaml` supplies the build/start commands, Python 3.11 and the
-   `/health` check. (Or **New → Web Service** with build
-   `pip install -r requirements.txt` and start
-   `gunicorn app:app --config gunicorn.conf.py`.)
-3. When your frontend has a URL, set `CORS_ORIGINS` to it in the Render
-   dashboard and point the frontend at `https://<service>.onrender.com`.
+## Tests and CI
 
-Free-tier caveats (check Render's current limits): the service sleeps after
-~15 minutes without traffic and the first request after that takes roughly a
-minute to wake it; RAM is 512 MB, so keep to one worker.
+```bash
+pip install -r requirements-dev.txt && python -m pytest       # backend
+cd frontend && npm run lint && npm run build                  # frontend
+```
+
+GitHub Actions runs both on every push and pull request.
 
 ## API
 
 | Endpoint | Description |
 |---|---|
-| `GET /search` | Params: `location` (literal, case-insensitive substring of title/subtitle/location), `city`, `budget` (max rent, 10% buffer; 400 if not a positive finite number), `page`, `limit` (max 50). Every result has an `id`. |
-| `GET /property-details?id=<id>` | Full details for a listing, or 404 if none could be matched reliably (about 1% of listings). `first_image_url=` still works but is ambiguous when listings share a photo. |
-| `GET /locations` | `{city: [locations]}` the price model supports. |
-| `POST /predict` | JSON object or form: `city`, `location` (both case-insensitive), `bhk` (whole number, 1-20), `area` (sq.ft, 50-20000), optional `furnishing` (`un-furnished` / `semi furnished` / `fully furnished`, default semi). 400 for bad input, 422 for an unknown city/location (with suggestions). The response has `low_confidence: true` (plus a `note`) for locations with fewer than 3 training listings, where the estimate is close to a city-wide average. |
-| `GET /health` | `{status, listings}`; 503 when no data is loaded. |
+| `GET /search` | `location` (case-insensitive literal substring), `city`, `budget` (max rent, 10% buffer), `page`, `limit` (max 50). |
+| `GET /property-details?id=<id>` | Details for a listing; 404 if none could be matched reliably (about 1%). |
+| `GET /locations` | `{city: [localities]}` the model supports. |
+| `POST /predict` | JSON or form: `city`, `location`, `bhk` (1-20), `area` (50-20000 sq.ft), optional `furnishing`. 400 for bad input, 422 for an unknown locality (with suggestions). |
+| `GET /model-info` | Cross-validated accuracy and training details. |
+| `GET /health` | `{status, listings}`; 503 if the data failed to load. |
 
-Abuse protection: request bodies are capped at 16 KB, and limits are applied
-per client IP (120 requests/min overall, 30/min for `/predict`, `/health`
-exempt). Limits are held in memory per worker, which is appropriate for the
-single-worker deployment below; use a shared store (Redis) if you scale out.
+Hardening: strict input validation, a 16 KB request-body cap, per-IP rate limits
+(120/min overall, 30/min for `/predict`), pinned dependencies, and errors that
+never leak internals.
 
-Verify the limiter on the live URL (expect a mix of `200` and `429`, even when each
-request carries a different spoofed `X-Forwarded-For`):
+## Deployment
 
-```bash
-for i in $(seq 1 34); do curl -s -o /dev/null -w '%{http_code}\n' -X POST \
-  https://<service>.onrender.com/predict -H "X-Forwarded-For: 10.0.$i.$i" \
-  -d 'city=Noida&location=Sector 137&bhk=2&area=1000'; done | sort | uniq -c
-```
+**API on Render (free).** `render.yaml` is a Blueprint: New → Blueprint →
+select this repo. It sets the build and start commands, Python 3.11 and the
+`/health` check. Runs one gunicorn worker with threads (about 270 MB of RAM).
 
-If everything is `200`, `TRUSTED_PROXY_HOPS` is wrong for your host. Too low keys the
-limit on a rotating proxy address; too high is ignored (the proxy address is used).
+**Frontend on Vercel (free).** Import the repo, set **Root Directory** to
+`frontend` (Vite is auto-detected), and deploy. Then set `CORS_ORIGINS` on
+Render to the Vercel URL.
 
-## Price model
-
-`rent_model.py` defines the features and pipeline; `train.py` trains it.
-
-```bash
-python train.py     # writes rent_model.joblib and model_metadata.json
-python predict.py   # interactive command-line estimate
-```
-
-The saved artifact is a single sklearn `Pipeline` (one-hot categoricals,
-random forest on log price), so serving applies exactly the training
-transformations. Re-train whenever you change `scikit-learn`: the `.joblib`
-file only loads reliably on the version that created it
-(`model_metadata.json` records it).
-
-Current 5-fold cross-validated accuracy (on ~4,200 de-duplicated listings):
-
-| | MAE | Median abs. error | R² |
-|---|---|---|---|
-| Model | ~₹6,600 | ~₹3,000 | 0.81 |
-| Baseline (city median ₹/sqft × area) | ~₹10,000 | ~₹5,700 | 0.67 |
-
-Treat predictions as rough: expect typical errors of a few thousand rupees,
-with larger misses on expensive or unusual properties.
-
-## Tests
-
-```bash
-pip install -r requirements-dev.txt
-python -m pytest
-```
-
-CI (`.github/workflows/ci.yml`) runs the suite on every push and pull request.
+Configuration (environment variables): `CORS_ORIGINS`, `WEB_CONCURRENCY`
+(default 1), `WEB_THREADS` (default 4), `TRUSTED_PROXY_HOPS` (default 1),
+`FLASK_DEBUG`, `PORT`.
 
 ## Data
 
-- `final_lkn_out.csv` — search listings (exact duplicates that differ only by photo are dropped on load: 4,766 rows become 4,196). **Despite the name it contains both
-  Lucknow and Noida.** `final_lkn_in.csv` holds the matching detail pages.
-- `lucknow_out.csv` is an older, partial scrape and is not used by the app.
-- `property_images/` (scraped photos) is git-ignored; listings reference their photos by URL.
-- Data was scraped from housing.com. Check their terms before deploying publicly.
-- The listings file has no listing URL, so details are matched to listings on
-  (image, area, BHK). Detail URLs without an area in their slug are matched by
-  image only when that image is unique; otherwise the listing simply has no
-  details rather than someone else's. Result: 98.8% of listings have details,
-  and none of the verifiable matches disagree with their listing.
+- `final_lkn_out.csv` holds the listings (despite the name, both Lucknow and
+  Noida) and `final_lkn_in.csv` the matching detail pages. Duplicates that differ
+  only by photo are dropped on load (4,766 rows become 4,196).
+- The listings file has no listing URL, so details are joined on (image, area,
+  BHK), falling back to the image only when it is unique. 98.8% of listings get
+  details, and none of the matches that can be checked disagree with their listing.
+- Data was collected from public rental listings on housing.com for a
+  non-commercial portfolio project; photos are loaded from their original URLs.
+
+## Known limitations
+
+- Free hosting sleeps when idle, so the first visit can be slow.
+- Rate limits are kept in memory. On Render they don't reliably identify clients
+  behind its CDN yet, so treat them as best-effort.
+- The data is a one-time snapshot, so prices are not live.

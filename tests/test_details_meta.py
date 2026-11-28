@@ -130,3 +130,10 @@ def test_root_serves_json_to_api_clients(client):
 
 def test_favicon_is_not_a_404(client):
     assert client.get('/favicon.ico').status_code == 204
+
+
+def test_model_info_reports_cv_metrics(client):
+    body = client.get('/model-info').get_json()
+    assert body['training_rows'] > 4000
+    assert body['cv_model']['mae'] < body['cv_baseline']['mae']
+    assert set(body['locations']) == {'Lucknow', 'Noida'}

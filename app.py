@@ -183,6 +183,7 @@ API_INDEX = {
         'GET /search': 'params: location, city, budget, page, limit (max 50)',
         'GET /property-details': 'param: id (from /search results)',
         'GET /locations': 'cities and locations supported by the price model',
+        'GET /model-info': 'model accuracy (cross-validated) and training details',
         'POST /predict': 'JSON or form: city, location, bhk, area, optional furnishing',
     },
     'examples': ['/search?city=Noida&limit=5', '/search?city=Lucknow&location=gomti&budget=20000',
@@ -233,6 +234,19 @@ def health():
     if df.empty:
         return jsonify({'status': 'unavailable', 'listings': 0}), 503
     return jsonify({'status': 'ok', 'listings': len(df)})
+
+
+@app.route('/model-info')
+def model_info():
+    """How the price model was trained and how accurate it is (cross-validated)."""
+    return jsonify({
+        'algorithm': 'Random forest on log(rent), one-hot city/location/furnishing',
+        'training_rows': _meta.get('rows'),
+        'cv_model': _meta.get('cv_model'),
+        'cv_baseline': _meta.get('cv_baseline'),
+        'baseline': 'city median price per sq.ft x area',
+        'locations': {city: len(locs) for city, locs in KNOWN_LOCATIONS.items()},
+    })
 
 
 @app.route('/locations')
