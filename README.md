@@ -17,7 +17,8 @@ python app.py                  # http://127.0.0.1:5000
 Environment variables: `FLASK_DEBUG=1` (off by default), `HOST` (default
 `127.0.0.1`), `PORT` (default `5000`), `CORS_ORIGINS` (comma-separated allowed
 frontend origins, default `*`), `WEB_CONCURRENCY` (gunicorn workers, default 1),
-`WEB_THREADS` (threads per worker, default 4).
+`WEB_THREADS` (threads per worker, default 4), `TRUSTED_PROXY_HOPS` (proxies in
+front of the app whose `X-Forwarded-For` entry to trust, default 1; `render.yaml` sets 2).
 In production the `Procfile` runs `gunicorn app:app --config gunicorn.conf.py`.
 `GET /health` is the health-check endpoint (503 if the listing data failed to load).
 
@@ -54,6 +55,18 @@ Abuse protection: request bodies are capped at 16 KB, and limits are applied
 per client IP (120 requests/min overall, 30/min for `/predict`, `/health`
 exempt). Limits are held in memory per worker, which is appropriate for the
 single-worker deployment below; use a shared store (Redis) if you scale out.
+
+Verify the limiter on the live URL (expect a mix of `200` and `429`, even when each
+request carries a different spoofed `X-Forwarded-For`):
+
+```bash
+for i in $(seq 1 34); do curl -s -o /dev/null -w '%{http_code}\n' -X POST \
+  https://<service>.onrender.com/predict -H "X-Forwarded-For: 10.0.$i.$i" \
+  -d 'city=Noida&location=Sector 137&bhk=2&area=1000'; done | sort | uniq -c
+```
+
+If everything is `200`, `TRUSTED_PROXY_HOPS` is wrong for your host. Too low keys the
+limit on a rotating proxy address; too high is ignored (the proxy address is used).
 
 ## Price model
 

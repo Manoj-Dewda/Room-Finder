@@ -72,6 +72,26 @@ def test_health_is_503_when_data_failed_to_load(client, app_module, monkeypatch)
 def test_oversized_body_rejected(client):
     resp = client.post('/predict', data='x' * (64 * 1024), content_type='application/json')
     assert resp.status_code == 413
+    assert resp.get_json()['success'] is False
+
+
+@pytest.mark.parametrize('hops, expected', [(1, '9.9.9.9'), (2, '5.5.5.5')])
+def test_trusted_proxy_hops_pick_the_right_client_address(hops, expected):
+    """Chain 'spoofed, real client, proxy edge': trusting N hops must ignore anything left of them."""
+    from flask import Flask
+    from flask_limiter.util import get_remote_address
+    from werkzeug.middleware.proxy_fix import ProxyFix
+
+    probe = Flask('probe')
+    probe.wsgi_app = ProxyFix(probe.wsgi_app, x_for=hops)
+    probe.add_url_rule('/', 'ip', lambda: get_remote_address())
+    xff = '6.6.6.6, 5.5.5.5, 9.9.9.9'  # 6.6.6.6 is client-supplied; 9.9.9.9 is the last proxy
+    body = probe.test_client().get('/', headers={'X-Forwarded-For': xff}).get_data(as_text=True)
+    assert body == expected
+
+
+def test_trusted_hops_default_is_one(app_module):
+    assert app_module.TRUSTED_PROXY_HOPS == 1
 
 
 def test_predict_rate_limited(client, app_module):

@@ -9,6 +9,10 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.9
+      # Proxy hops in front of the app (Cloudflare + Render's router); needed so rate limiting sees
+      # the real client IP. Verify with the probe in the README; wrong values fail safe.
+      - key: TRUSTED_PROXY_HOPS
+        value: "2"
       # Set to your frontend's URL once it is deployed, e.g. https://room-finder.vercel.app
       - key: CORS_ORIGINS
         value: "*"

@@ -23,8 +23,12 @@ app = Flask(__name__)
 _origins = [o.strip() for o in os.environ.get('CORS_ORIGINS', '*').split(',') if o.strip()]
 CORS(app, origins=_origins)
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024  # request bodies here are tiny
-# Behind Render's proxy the client IP is in X-Forwarded-For (needed for rate limiting)
-app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1)
+# Behind proxies the client IP is in X-Forwarded-For, which rate limiting needs. Trust exactly as
+# many proxy hops as sit in front of the app: more than that lets clients spoof the header, fewer
+# keys the limiter on a proxy address that is shared (or rotates). Render fronted by Cloudflare is
+# believed to be 2; verify with the probe in the README before relying on it.
+TRUSTED_PROXY_HOPS = int(os.environ.get('TRUSTED_PROXY_HOPS', '1'))
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=TRUSTED_PROXY_HOPS)
 # In-memory limits are per worker, which is fine for the single-worker free tier
 limiter = Limiter(get_remote_address, app=app, default_limits=['120 per minute'],
                   storage_uri='memory://')
@@ -264,6 +268,11 @@ def search_rooms():
     except Exception:
         log.exception("Error processing /search request")
         return jsonify({'error': 'Internal server error'}), 500
+
+
+@app.errorhandler(413)
+def too_large(_):
+    return jsonify({'success': False, 'error': 'Request body too large'}), 413
 
 
 def _error(message, status, **extra):
