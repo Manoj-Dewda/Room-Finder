@@ -3,9 +3,8 @@ __pycache__/
 .venv/
 venv/
 .env
-geocoding_progress.csv
-property_map.html
 .DS_Store
+.pytest_cache/
 
 # Scraped listing photos: not served by the app; the CSVs already hold image URLs
 property_images/

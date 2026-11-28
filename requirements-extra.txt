@@ -1,3 +1,0 @@
-# Only needed for property_map.py (offline map generation), not for serving
-folium
-geopy

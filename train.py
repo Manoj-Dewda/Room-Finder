@@ -71,6 +71,11 @@ def main():
             city: sorted(group['location'].unique().tolist())
             for city, group in data.groupby('city')
         },
+        # Training rows per location; sparse locations get a 'low_confidence' flag at predict time
+        'location_rows': {
+            city: {loc: int(n) for loc, n in sorted(group['location'].value_counts().items())}
+            for city, group in data.groupby('city')
+        },
     }
     with open(METADATA_PATH, 'w', encoding='utf-8') as fh:
         json.dump(metadata, fh, indent=2, ensure_ascii=False)

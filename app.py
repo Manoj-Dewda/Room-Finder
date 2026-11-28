@@ -10,6 +10,9 @@ import joblib
 import pandas as pd
 from flask import Flask, jsonify, request
 from flask_cors import CORS
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from rent_model import (DEFAULT_FURNISHING, FURNISHING_VALUES, METADATA_PATH,
                         MODEL_PATH, make_frame)
@@ -19,6 +22,12 @@ app = Flask(__name__)
 # In production set e.g. CORS_ORIGINS=https://your-frontend.example.com
 _origins = [o.strip() for o in os.environ.get('CORS_ORIGINS', '*').split(',') if o.strip()]
 CORS(app, origins=_origins)
+app.config['MAX_CONTENT_LENGTH'] = 16 * 1024  # request bodies here are tiny
+# Behind Render's proxy the client IP is in X-Forwarded-For (needed for rate limiting)
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1)
+# In-memory limits are per worker, which is fine for the single-worker free tier
+limiter = Limiter(get_remote_address, app=app, default_limits=['120 per minute'],
+                  storage_uri='memory://')
 logging.basicConfig(level=logging.INFO)
 log = app.logger
 
@@ -26,6 +35,10 @@ log = app.logger
 LISTINGS_CSV = 'final_lkn_out.csv'
 DETAILS_CSV = 'final_lkn_in.csv'
 MAX_PAGE_SIZE = 50
+MAX_PAGE = 100_000
+MAX_BHK = 20
+MIN_AREA, MAX_AREA = 50, 20000  # same sanity bounds the model was trained on
+LOW_CONFIDENCE_ROWS = 3  # locations with fewer training rows fall back to a city-level estimate
 
 
 # --------------------------------------------------------------------------
@@ -61,7 +74,12 @@ def load_listings(path):
         if col in frame.columns:
             frame[col] = frame[col].fillna(default).astype(str).str.strip()
 
-    # Stable id = position in the source file after cleaning
+    # The same listing is scraped several times with different photos; serve (and train on) each once
+    before = len(frame)
+    frame = frame.drop_duplicates(subset=[c for c in frame.columns if c != 'first_image_url'])
+    frame = frame.reset_index(drop=True)
+
+    # Stable id = position in the de-duplicated file (changes only if the CSV changes)
     frame.insert(0, 'id', [f'{i:05d}' for i in range(len(frame))])
     # Precomputed lowercase text so each search avoids re-lowercasing 3 columns
     frame['_search_text'] = (
@@ -69,7 +87,8 @@ def load_listings(path):
     ).str.lower()
     frame['_city_lower'] = frame['city'].str.lower()
 
-    log.info("Loaded %d listings from %s (dropped %d with invalid price)", len(frame), path, dropped)
+    log.info("Loaded %d listings from %s (dropped %d invalid price, %d duplicates)",
+             len(frame), path, dropped, before - len(frame))
     return frame
 
 
@@ -77,9 +96,13 @@ def build_details(listings, path):
     """Attach a detail record from the detail CSV to each listing id.
 
     The detail CSV has the listing URL but the listings CSV does not, and the two
-    are in a different order. first_image_url alone is NOT unique (many listings
-    share a photo), so rows are matched on (image, area, bhk) and each detail row
-    is used at most once, with an image-only fallback.
+    are in a different order. first_image_url alone is NOT unique, so rows are
+    matched on (image, area, bhk), each detail row being used at most once.
+
+    Some detail URLs carry no area/BHK in their slug. Those can only be matched by
+    image, which is done ONLY when that image belongs to exactly one listing and one
+    detail row. Anything else is left without details rather than guessed (a wrong
+    listing's price/URL is worse than none).
     """
     detail_rows = pd.read_csv(path).fillna('').to_dict(orient='records')
 
@@ -89,34 +112,43 @@ def build_details(listings, path):
         m = re.search(r'/rent/\d+-(\d+)-sqft-(\d+)-(?:bhk|rk)', row['url'])
         if m:
             by_full[(row['first_image_url'], m.group(1), m.group(2))].append(row)
-        by_image[row['first_image_url']].append(row)
+        else:
+            by_image[row['first_image_url']].append(row)  # slug-less rows
 
+    listings_per_image = listings['first_image_url'].value_counts()
     used = set()
-
-    def take(queue):
-        while queue:
-            row = queue.pop(0)
-            if row['url'] not in used:
-                used.add(row['url'])
-                return row
-        return None
-
     details = {}
+    exact = by_image_only = 0
     for rec in listings[['id', 'first_image_url', 'area', 'title']].itertuples(index=False):
         key = (rec.first_image_url, _digits(rec.area), _bhk_from_title(rec.title))
-        row = take(by_full.get(key, [])) or take(by_image.get(rec.first_image_url, []))
+        row = None
+        queue = by_full.get(key, [])
+        while queue and row is None:
+            candidate = queue.pop(0)
+            if candidate['url'] not in used:
+                row = candidate
         if row is not None:
+            exact += 1
+        else:
+            unnamed = by_image.get(rec.first_image_url, [])
+            if len(unnamed) == 1 and listings_per_image[rec.first_image_url] == 1 \
+                    and unnamed[0]['url'] not in used:
+                row = unnamed[0]
+                by_image_only += 1
+        if row is not None:
+            used.add(row['url'])
             details[rec.id] = row
 
-    log.info("Matched details for %d of %d listings", len(details), len(listings))
+    log.info("Details: %d exact + %d unambiguous-image matches of %d listings",
+             exact, by_image_only, len(listings))
     return details
 
 
 try:
     df = load_listings(LISTINGS_CSV)
     DETAILS = build_details(df, DETAILS_CSV)
-except FileNotFoundError as exc:
-    log.error("Critical error: data file not found: %s", exc)
+except (FileNotFoundError, KeyError, pd.errors.ParserError) as exc:
+    log.error("Critical error loading data: %s", exc)
     df, DETAILS = pd.DataFrame(), {}
 
 IMAGE_TO_ID = {}
@@ -125,17 +157,27 @@ for _id, _row in DETAILS.items():
 
 # Single sklearn Pipeline + the cities/locations it was trained on (see train.py)
 model = joblib.load(MODEL_PATH)
+# Predict one row at a time; the forest's own thread fan-out only adds overhead on a small CPU
+model.regressor_.named_steps['forest'].n_jobs = 1
 with open(METADATA_PATH, encoding='utf-8') as _fh:
-    KNOWN_LOCATIONS = json.load(_fh)['locations']
+    _meta = json.load(_fh)
+KNOWN_LOCATIONS = _meta['locations']
+LOCATION_ROWS = _meta.get('location_rows', {})  # {city: {location: training rows}}
+# Lowercase -> canonical spelling, so /predict is case-insensitive like /search
+_CITY_CANON = {c.lower(): c for c in KNOWN_LOCATIONS}
+_LOC_CANON = {c: {loc.lower(): loc for loc in locs} for c, locs in KNOWN_LOCATIONS.items()}
 
 
 # --------------------------------------------------------------------------
 # Routes
 # --------------------------------------------------------------------------
 @app.route('/health')
+@limiter.exempt
 def health():
     """Liveness/readiness probe for load balancers and container platforms."""
-    return jsonify({'status': 'ok' if not df.empty else 'degraded', 'listings': len(df)})
+    if df.empty:
+        return jsonify({'status': 'unavailable', 'listings': 0}), 503
+    return jsonify({'status': 'ok', 'listings': len(df)})
 
 
 @app.route('/locations')
@@ -156,9 +198,9 @@ def get_property_details():
 
     record = DETAILS.get(listing_id)
     if record is None:
-        return jsonify({"error": "Property not found"}), 404
+        return jsonify({"error": "Property details not available"}), 404
 
-    cleaned = {k: (v if v != '' else None) for k, v in record.items()}
+    cleaned = {k: (v if v != '' else None) for k, v in record.items() if k != 'error'}
     cleaned['id'] = listing_id
     return jsonify(cleaned)
 
@@ -171,7 +213,7 @@ def search_rooms():
             'location': re.sub(r'\s+', ' ', request.args.get('location', '').strip()).lower(),
             'city': request.args.get('city', '').strip().lower(),
             'budget': request.args.get('budget', '').strip(),
-            'page': max(1, request.args.get('page', 1, type=int)),
+            'page': min(MAX_PAGE, max(1, request.args.get('page', 1, type=int))),
             'limit': min(MAX_PAGE_SIZE, max(1, request.args.get('limit', 12, type=int))),
         }
 
@@ -195,8 +237,8 @@ def search_rooms():
         if params['budget']:
             try:
                 max_budget = float(params['budget'])
-                if max_budget <= 0:
-                    raise ValueError("Budget must be greater than 0")
+                if not math.isfinite(max_budget) or max_budget <= 0:
+                    raise ValueError("Budget must be a positive number")
                 mask &= df['price'] <= max_budget * 1.10  # 10% upper buffer
             except ValueError:
                 return jsonify({'error': 'budget must be a positive number'}), 400
@@ -228,38 +270,57 @@ def _error(message, status, **extra):
     return jsonify({'success': False, 'error': message, **extra}), status
 
 
+def _number(value):
+    """Parse a finite number from a JSON/form value; booleans are not numbers."""
+    if isinstance(value, bool):
+        raise ValueError('boolean is not a number')
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError('not finite')
+    return number
+
+
 @app.route('/predict', methods=['POST'])
+@limiter.limit('30 per minute')
 def predict():
-    # Accept JSON or form-encoded bodies
-    data = request.get_json(silent=True) or request.form
+    # Accept a JSON object or form-encoded body (anything else, e.g. a JSON list, is treated as empty)
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        data = request.form
 
     missing = [f for f in ('city', 'location', 'bhk', 'area') if not str(data.get(f, '')).strip()]
     if missing:
         return _error(f"Missing required field(s): {', '.join(missing)}", 400, missing=missing)
 
-    city = str(data['city']).strip()
-    location = str(data['location']).strip()
     furnishing = str(data.get('furnishing') or DEFAULT_FURNISHING).strip().lower()
-
-    try:
-        bhk = int(data['bhk'])
-        area = float(data['area'])
-    except (TypeError, ValueError):
-        return _error('bhk must be a whole number and area must be a number', 400)
-
-    if bhk < 1:
-        return _error('BHK must be at least 1', 400)
-    if not math.isfinite(area) or area <= 0:
-        return _error('Area must be greater than 0', 400)
     if furnishing not in FURNISHING_VALUES:
         return _error(f"furnishing must be one of: {', '.join(FURNISHING_VALUES)}", 400)
 
-    if city not in KNOWN_LOCATIONS:
-        return _error(f"Unsupported city '{city}'", 422, supported_cities=sorted(KNOWN_LOCATIONS))
+    try:
+        bhk_value = _number(data['bhk'])
+        area = _number(data['area'])
+    except (TypeError, ValueError):
+        return _error('bhk must be a whole number and area must be a number', 400)
 
-    if location not in KNOWN_LOCATIONS[city]:
-        suggestions = difflib.get_close_matches(location, KNOWN_LOCATIONS[city], n=5, cutoff=0.5)
-        return _error(f"Unknown location '{location}' for {city}", 422, suggestions=suggestions)
+    if bhk_value != int(bhk_value):
+        return _error('bhk must be a whole number', 400)
+    bhk = int(bhk_value)
+    if not 1 <= bhk <= MAX_BHK:
+        return _error(f'BHK must be between 1 and {MAX_BHK}', 400)
+    if not MIN_AREA <= area <= MAX_AREA:
+        return _error(f'Area must be between {MIN_AREA} and {MAX_AREA} sq.ft', 400)
+
+    # Case-insensitive match against the exact spellings the model was trained on
+    city_in = str(data['city']).strip()
+    city = _CITY_CANON.get(city_in.lower())
+    if city is None:
+        return _error(f"Unsupported city '{city_in}'", 422, supported_cities=sorted(KNOWN_LOCATIONS))
+
+    location_in = str(data['location']).strip()
+    location = _LOC_CANON[city].get(location_in.lower())
+    if location is None:
+        suggestions = difflib.get_close_matches(location_in, KNOWN_LOCATIONS[city], n=5, cutoff=0.5)
+        return _error(f"Unknown location '{location_in}' for {city}", 422, suggestions=suggestions)
 
     try:
         prediction = float(model.predict(make_frame(city, location, bhk, area, furnishing))[0])
@@ -267,12 +328,19 @@ def predict():
         log.exception("Prediction failed")
         return _error('An error occurred while processing your request', 500)
 
-    return jsonify({
+    rows = LOCATION_ROWS.get(city, {}).get(location)
+    low_confidence = rows is not None and rows < LOW_CONFIDENCE_ROWS
+    response = {
         'success': True,
         'prediction': f"₹{prediction:,.2f}",
         'details': {'city': city, 'location': location, 'bhk': bhk, 'area': area,
                     'furnishing': furnishing},
-    })
+        'low_confidence': low_confidence,
+    }
+    if low_confidence:
+        response['note'] = (f"Only {rows} listing(s) in {location}; this is close to a "
+                            f"{city}-wide estimate.")
+    return jsonify(response)
 
 
 if __name__ == '__main__':
