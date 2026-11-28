@@ -1,241 +1,280 @@
-from flask import Flask, request, jsonify
-import pandas as pd
-from flask_cors import CORS
+import difflib
+import logging
 import math
+import os
+import re
+from collections import defaultdict
+
 import joblib
 import numpy as np
-from rental_price_predictor import extract_bhk, clean_area
-import re
-import os
+import pandas as pd
+from flask import Flask, jsonify, request
+from flask_cors import CORS
 
 app = Flask(__name__)
 CORS(app)
+logging.basicConfig(level=logging.INFO)
+log = app.logger
 
-CSV_FILE_PATH = 'final_lkn_out.csv'
+# NOTE: despite the name, these two files cover BOTH Lucknow and Noida
+# (the final_noida_* files are duplicates of the Noida rows inside them).
+LISTINGS_CSV = 'final_lkn_out.csv'
+DETAILS_CSV = 'final_lkn_in.csv'
 MAX_PAGE_SIZE = 50
 
-# Initialize DataFrame
-df = pd.DataFrame()
+
+# --------------------------------------------------------------------------
+# Data loading
+# --------------------------------------------------------------------------
+def _digits(value):
+    return re.sub(r'[^\d]', '', str(value))
+
+
+def _bhk_from_title(title):
+    m = re.search(r'(\d+)\s*(?:BHK|RK)', str(title), re.IGNORECASE)
+    return m.group(1) if m else '1'
+
+
+def load_listings(path):
+    """Load search listings; one row per property, with a stable `id`."""
+    frame = pd.read_csv(path)
+    # CSV schemas differ in case (Location vs location)
+    frame.columns = frame.columns.str.strip().str.lower()
+
+    frame['price'] = pd.to_numeric(
+        frame['price'].astype(str).str.replace('₹', '', regex=False).str.replace(',', '', regex=False).str.strip(),
+        errors='coerce',
+    )
+    dropped = int(frame['price'].isna().sum())
+    frame = frame.dropna(subset=['price']).reset_index(drop=True)
+
+    defaults = {
+        'subtitle': '', 'title': 'No Title', 'area': 'Area Not Specified',
+        'property_details': 'No Details Available', 'city': 'Lucknow', 'location': '',
+    }
+    for col, default in defaults.items():
+        if col in frame.columns:
+            frame[col] = frame[col].fillna(default).astype(str).str.strip()
+
+    # Stable id = position in the source file after cleaning
+    frame.insert(0, 'id', [f'{i:05d}' for i in range(len(frame))])
+    # Precomputed lowercase text so each search avoids re-lowercasing 3 columns
+    frame['_search_text'] = (
+        frame['title'] + ' | ' + frame['subtitle'] + ' | ' + frame['location']
+    ).str.lower()
+    frame['_city_lower'] = frame['city'].str.lower()
+
+    log.info("Loaded %d listings from %s (dropped %d with invalid price)", len(frame), path, dropped)
+    return frame
+
+
+def build_details(listings, path):
+    """Attach a detail record from the detail CSV to each listing id.
+
+    The detail CSV has the listing URL but the listings CSV does not, and the two
+    are in a different order. first_image_url alone is NOT unique (many listings
+    share a photo), so rows are matched on (image, area, bhk) and each detail row
+    is used at most once, with an image-only fallback.
+    """
+    detail_rows = pd.read_csv(path).fillna('').to_dict(orient='records')
+
+    by_full = defaultdict(list)
+    by_image = defaultdict(list)
+    for row in detail_rows:
+        m = re.search(r'/rent/\d+-(\d+)-sqft-(\d+)-(?:bhk|rk)', row['url'])
+        if m:
+            by_full[(row['first_image_url'], m.group(1), m.group(2))].append(row)
+        by_image[row['first_image_url']].append(row)
+
+    used = set()
+
+    def take(queue):
+        while queue:
+            row = queue.pop(0)
+            if row['url'] not in used:
+                used.add(row['url'])
+                return row
+        return None
+
+    details = {}
+    for rec in listings[['id', 'first_image_url', 'area', 'title']].itertuples(index=False):
+        key = (rec.first_image_url, _digits(rec.area), _bhk_from_title(rec.title))
+        row = take(by_full.get(key, [])) or take(by_image.get(rec.first_image_url, []))
+        if row is not None:
+            details[rec.id] = row
+
+    log.info("Matched details for %d of %d listings", len(details), len(listings))
+    return details
+
 
 try:
-    # Load and clean data
-    df = pd.read_csv(CSV_FILE_PATH)
-    df.columns = df.columns.str.strip().str.lower()  # CSV schemas differ in case (Location/location)
-    print(f"✅ Successfully loaded {len(df)} rows from {CSV_FILE_PATH}")
-    print(f"📋 Columns: {df.columns.tolist()}")
-    
-    # Clean numeric columns
-    numeric_columns = {
-        'price': {
-            'cleaners': [
-                lambda x: str(x).replace('₹', '').replace(',', '').strip(),
-                pd.to_numeric
-            ],
-            'na_action': 'drop'
-        }
-    }
-    
-    # Clean text columns
-    text_columns = {
-        'subtitle': {'default': ''},
-        'title': {'default': 'No Title'},
-        'area': {'default': 'Area Not Specified'},
-        'property_details': {'default': 'No Details Available'},
-        'city': {'default': 'Lucknow'},
-        'location': {'default': ''}  # Add location column cleaning
-    }
-    
-    # Process numeric columns
-    for col, config in numeric_columns.items():
-        if col in df.columns:
-            for cleaner in config['cleaners']:
-                df[col] = df[col].apply(cleaner)
-            if config.get('na_action') == 'drop':
-                initial_count = len(df)
-                df.dropna(subset=[col], inplace=True)
-                print(f"♻️  Cleaned '{col}': Removed {initial_count - len(df)} rows")
-    
-    # Process text columns
-    for col, config in text_columns.items():
-        if col in df.columns:
-            df[col] = df[col].fillna(config['default']).astype(str).str.strip()
-    
-    print(f"🧹 Data cleaning complete. Final row count: {len(df)}")
+    df = load_listings(LISTINGS_CSV)
+    DETAILS = build_details(df, DETAILS_CSV)
+except FileNotFoundError as exc:
+    log.error("Critical error: data file not found: %s", exc)
+    df, DETAILS = pd.DataFrame(), {}
 
-except FileNotFoundError:
-    print(f"❌ Critical error: File not found at {CSV_FILE_PATH}")
-except Exception as e:
-    print(f"🚨 Error during data loading: {str(e)}")
-detailed_df = pd.read_csv('final_lkn_in.csv')
+IMAGE_TO_ID = {}
+for _id, _row in DETAILS.items():
+    IMAGE_TO_ID.setdefault(_row['first_image_url'], _id)
+
+model = joblib.load('model.joblib')
+city_encoder = joblib.load('city_encoder.joblib')
+location_encoder = joblib.load('location_encoder.joblib')
+
+# City -> locations the model actually knows about (used by /locations and /predict)
+KNOWN_LOCATIONS = {}
+if not df.empty:
+    _known = set(location_encoder.classes_)
+    for _city in city_encoder.classes_:
+        KNOWN_LOCATIONS[_city] = sorted(
+            loc for loc in df.loc[df['city'] == _city, 'location'].unique() if loc in _known
+        )
+
+
+# --------------------------------------------------------------------------
+# Routes
+# --------------------------------------------------------------------------
+@app.route('/locations')
+def get_locations():
+    """Cities and the locations the price model supports."""
+    return jsonify(KNOWN_LOCATIONS)
+
+
 @app.route('/property-details')
 def get_property_details():
-    image_url = request.args.get('first_image_url')
-    if not image_url:
-        return jsonify({"error": "Missing first_image_url parameter"}), 400
-    
-    # Handle NaN values in the DataFrame
-    property_details = detailed_df[detailed_df['first_image_url'] == image_url]\
-        .fillna('').to_dict(orient='records')
+    listing_id = request.args.get('id')
+    image_url = request.args.get('first_image_url')  # legacy lookup, ambiguous
+    if not listing_id and not image_url:
+        return jsonify({"error": "Missing id parameter"}), 400
 
-    if not property_details:
+    if not listing_id:
+        listing_id = IMAGE_TO_ID.get(image_url)
+
+    record = DETAILS.get(listing_id)
+    if record is None:
         return jsonify({"error": "Property not found"}), 404
 
-    # Convert numpy NaN to None explicitly
-    cleaned_details = {k: v if pd.notna(v) else None for k, v in property_details[0].items()}
-    return jsonify(cleaned_details)
+    cleaned = {k: (v if v != '' else None) for k, v in record.items()}
+    cleaned['id'] = listing_id
+    return jsonify(cleaned)
+
 
 @app.route('/search', methods=['GET'])
 def search_rooms():
     """Handle room search requests with filtering and pagination"""
     try:
-        # Get and validate parameters
         params = {
             'location': re.sub(r'\s+', ' ', request.args.get('location', '').strip()).lower(),
+            'city': request.args.get('city', '').strip().lower(),
             'budget': request.args.get('budget', '').strip(),
             'page': max(1, request.args.get('page', 1, type=int)),
-            'limit': min(MAX_PAGE_SIZE, max(1, request.args.get('limit', 12, type=int)))
+            'limit': min(MAX_PAGE_SIZE, max(1, request.args.get('limit', 12, type=int))),
         }
-
-        print(f"\n🔍 New search request:")
-        print(f"   - Location: {params['location']}")
-        print(f"   - Max budget: {params['budget']}")
-        print(f"   - Page: {params['page']}")
-        print(f"   - Items per page: {params['limit']}")
-        print(f"   Initial dataset size: {len(df)} rows")
 
         if df.empty:
             return jsonify({
                 'results': [],
                 'pagination': {
-                    'total_results': 0,
-                    'total_pages': 0,
-                    'current_page': params['page'],
-                    'page_size': params['limit']
-                }
+                    'total_results': 0, 'total_pages': 0,
+                    'current_page': params['page'], 'page_size': params['limit'],
+                },
             })
 
-        # Apply filters to the entire dataset
-        filtered_df = df.copy()
-        
-        # Location filter (search title, subtitle, and Location columns)
-        if params['location']:
-            location_query = params['location']
-            mask = (
-                filtered_df['subtitle'].str.lower().str.contains(location_query, regex=False, na=False) |
-                filtered_df['title'].str.lower().str.contains(location_query, regex=False, na=False) |
-                filtered_df['location'].str.lower().str.contains(location_query, regex=False, na=False)
-            )
-            filtered_df = filtered_df[mask]
-            print(f"📍 Location filter applied: {len(filtered_df)} rows remaining")
+        mask = pd.Series(True, index=df.index)
 
-        # Budget filter with 10% buffer
+        if params['city']:
+            mask &= df['_city_lower'] == params['city']
+
+        if params['location']:
+            mask &= df['_search_text'].str.contains(params['location'], regex=False, na=False)
+
         if params['budget']:
             try:
                 max_budget = float(params['budget'])
                 if max_budget <= 0:
                     raise ValueError("Budget must be greater than 0")
-                
-                # Apply 10% upper buffer
-                filtered_df = filtered_df[filtered_df['price'] <= max_budget * 1.10]
-                print(f"💰 Budget filter applied (≤{max_budget*1.10:.2f}): {len(filtered_df)} rows remaining")
-            except ValueError as e:
-                print(f"⚠️  Invalid budget value: {str(e)} - skipping budget filter")
+                mask &= df['price'] <= max_budget * 1.10  # 10% upper buffer
+            except ValueError:
+                return jsonify({'error': 'budget must be a positive number'}), 400
 
-        # Pagination calculations
+        filtered_df = df[mask]
         total_results = len(filtered_df)
-        total_pages = math.ceil(total_results / params['limit']) if params['limit'] > 0 else 0
+        total_pages = math.ceil(total_results / params['limit'])
         offset = (params['page'] - 1) * params['limit']
-        
-        # Get paginated results
-        paginated_df = filtered_df.iloc[offset:offset + params['limit']]
-        results = paginated_df.to_dict(orient='records')
-        
-        print(f"📊 Returning {len(results)} results (page {params['page']}/{total_pages})")
-        print(f"   Total matching results: {total_results}")
-        
+
+        page_df = filtered_df.iloc[offset:offset + params['limit']]
+        results = page_df.drop(columns=['_search_text', '_city_lower']).to_dict(orient='records')
+
         return jsonify({
             'results': results,
             'pagination': {
                 'total_results': total_results,
                 'total_pages': total_pages,
                 'current_page': params['page'],
-                'page_size': params['limit']
-            }
+                'page_size': params['limit'],
+            },
         })
-        
-    except Exception as e:
-        app.logger.exception("Error processing /search request")
+
+    except Exception:
+        log.exception("Error processing /search request")
         return jsonify({'error': 'Internal server error'}), 500
 
-model = joblib.load('model.joblib')
-city_encoder = joblib.load('city_encoder.joblib')
-location_encoder = joblib.load('location_encoder.joblib')
+
+def _error(message, status, **extra):
+    return jsonify({'success': False, 'error': message, **extra}), status
+
 
 @app.route('/predict', methods=['POST'])
 def predict():
+    # Accept JSON or form-encoded bodies
+    data = request.get_json(silent=True) or request.form
+
+    missing = [f for f in ('city', 'location', 'bhk', 'area') if not str(data.get(f, '')).strip()]
+    if missing:
+        return _error(f"Missing required field(s): {', '.join(missing)}", 400, missing=missing)
+
+    city = str(data['city']).strip()
+    location = str(data['location']).strip()
+
     try:
-        # Get input data
-        city = request.form.get('city')
-        location = request.form.get('location')
-        bhk = int(request.form.get('bhk'))
-        area = float(request.form.get('area'))
+        bhk = int(data['bhk'])
+        area = float(data['area'])
+    except (TypeError, ValueError):
+        return _error('bhk must be a whole number and area must be a number', 400)
 
-        # Validate inputs
-        if not all([city, location, bhk, area]):
-            return jsonify({
-                'success': False,
-                'error': 'All fields are required'
-            })
+    if bhk < 1:
+        return _error('BHK must be at least 1', 400)
+    if not math.isfinite(area) or area <= 0:
+        return _error('Area must be greater than 0', 400)
 
-        if bhk < 1:
-            return jsonify({
-                'success': False,
-                'error': 'BHK must be at least 1'
-            })
+    if city not in KNOWN_LOCATIONS:
+        return _error(f"Unsupported city '{city}'", 422, supported_cities=sorted(KNOWN_LOCATIONS))
 
-        if area <= 0:
-            return jsonify({
-                'success': False,
-                'error': 'Area must be greater than 0'
-            })
+    if location not in KNOWN_LOCATIONS[city]:
+        suggestions = difflib.get_close_matches(location, KNOWN_LOCATIONS[city], n=5, cutoff=0.5)
+        return _error(f"Unknown location '{location}' for {city}", 422, suggestions=suggestions)
 
-        # Prepare features
+    try:
         features = np.array([[
             bhk,
             area,
             city_encoder.transform([city])[0],
             location_encoder.transform([location])[0],
             bhk * area,  # BHK-Area interaction
-            bhk ** 2    # BHK squared
+            bhk ** 2,    # BHK squared
         ]])
+        prediction = float(model.predict(features)[0])
+    except Exception:
+        log.exception("Prediction failed")
+        return _error('An error occurred while processing your request', 500)
 
-        # Make prediction
-        prediction = model.predict(features)[0]
-        
-        # Format the prediction as currency
-        formatted_prediction = f"₹{prediction:,.2f}"
+    return jsonify({
+        'success': True,
+        'prediction': f"₹{prediction:,.2f}",
+        'details': {'city': city, 'location': location, 'bhk': bhk, 'area': area},
+    })
 
-        return jsonify({
-            'success': True,
-            'prediction': formatted_prediction,
-            'details': {
-                'city': city,
-                'location': location,
-                'bhk': bhk,
-                'area': area
-            }
-        })
-
-    except ValueError as e:
-        return jsonify({
-            'success': False,
-            'error': str(e)
-        })
-    except Exception as e:
-        return jsonify({
-            'success': False,
-            'error': 'An error occurred while processing your request'
-        })
 
 if __name__ == '__main__':
     app.run(debug=os.environ.get('FLASK_DEBUG') == '1',
