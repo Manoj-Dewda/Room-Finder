@@ -1,94 +1,51 @@
+"""Interactive command-line rent estimate using the trained pipeline.
+
+    python predict.py
+"""
+import json
+
 import joblib
-import numpy as np
 
-def load_models():
-    """Load the saved model and encoders."""
-    try:
-        model = joblib.load('rental_price_model.joblib')
-        city_encoder = joblib.load('city_encoder.joblib')
-        location_encoder = joblib.load('location_encoder.joblib')
-        return model, city_encoder, location_encoder
-    except Exception as e:
-        print(f"Error loading models: {str(e)}")
-        return None, None, None
+from rent_model import (DEFAULT_FURNISHING, FURNISHING_VALUES, METADATA_PATH,
+                        MODEL_PATH, make_frame)
 
-def get_user_input():
-    """Get property details from user."""
-    print("\nEnter property details:")
-    print("------------------------")
-    
-    # Get city
-    while True:
-        city = input("Enter city (Lucknow/Noida): ").strip()
-        if city in ['Lucknow', 'Noida']:
-            break
-        print("Invalid city. Please enter either Lucknow or Noida.")
-    
-    # Get location
-    location = input("Enter location (e.g., 'Gomti Nagar Extension' for Lucknow or 'Sector 137' for Noida): ").strip()
-    
-    # Get BHK
+
+def ask(prompt, cast, valid, error):
     while True:
         try:
-            bhk = int(input("Enter number of BHK: "))
-            if bhk > 0:
-                break
-            print("BHK must be greater than 0.")
+            value = cast(input(prompt).strip())
+            if valid(value):
+                return value
         except ValueError:
-            print("Please enter a valid number.")
-    
-    # Get area
-    while True:
-        try:
-            area = float(input("Enter area in sq.ft: "))
-            if area > 0:
-                break
-            print("Area must be greater than 0.")
-        except ValueError:
-            print("Please enter a valid number.")
-    
-    return city, location, bhk, area
+            pass
+        print(error)
 
-def predict_rent():
-    """Main function to predict rent."""
-    # Load models
-    model, city_encoder, location_encoder = load_models()
-    if model is None:
-        return
-    
-    try:
-        while True:
-            # Get input from user
-            city, location, bhk, area = get_user_input()
-            
-            # Encode categorical variables
-            try:
-                city_encoded = city_encoder.transform([city])[0]
-                location_encoded = location_encoder.transform([location])[0]
-            except ValueError:
-                print(f"\nError: Location '{location}' not found in training data.")
-                print("Please try a different location from the training dataset.")
-                continue
-            
-            # Make prediction
-            features = np.array([[bhk, area, city_encoded, location_encoded]])
-            prediction = model.predict(features)[0]
-            
-            # Display result
-            print(f"\nPredicted Rent for {bhk} BHK in {location}, {city}:")
-            print(f"Area: {area} sq.ft")
-            print(f"Estimated Rent: ₹{prediction:,.2f}")
-            
-            # Ask if user wants to make another prediction
-            again = input("\nWould you like to make another prediction? (yes/no): ").lower()
-            if again != 'yes':
-                break
-        
-        print("\nThank you for using the Rental Price Predictor!")
-        
-    except Exception as e:
-        print(f"An error occurred: {str(e)}")
 
-if __name__ == "__main__":
+def main():
+    model = joblib.load(MODEL_PATH)
+    with open(METADATA_PATH, encoding='utf-8') as fh:
+        locations = json.load(fh)['locations']
+
     print("Welcome to Rental Price Predictor!")
-    predict_rent() 
+    while True:
+        cities = sorted(locations)
+        city = ask(f"City ({'/'.join(cities)}): ", str, lambda v: v in locations,
+                   f"Please enter one of: {', '.join(cities)}")
+        location = ask("Location (e.g. 'Gomti Nagar' or 'Sector 137'): ", str,
+                       lambda v: v in locations[city],
+                       f"Unknown location for {city}. Examples: {', '.join(locations[city][:8])}")
+        bhk = ask("BHK: ", int, lambda v: v >= 1, "Enter a whole number, 1 or more.")
+        area = ask("Area in sq.ft: ", float, lambda v: v > 0, "Enter a number greater than 0.")
+        furnishing = ask(f"Furnishing [{DEFAULT_FURNISHING}] ({'/'.join(FURNISHING_VALUES)}): ", str,
+                         lambda v: v == '' or v.lower() in FURNISHING_VALUES,
+                         f"Enter one of: {', '.join(FURNISHING_VALUES)}").lower() or DEFAULT_FURNISHING
+
+        rent = model.predict(make_frame(city, location, bhk, area, furnishing))[0]
+        print(f"\nEstimated rent for {bhk} BHK, {area:g} sq.ft, {furnishing} in {location}, {city}: ₹{rent:,.0f}\n")
+
+        if input("Another prediction? (yes/no): ").strip().lower() != 'yes':
+            break
+
+
+if __name__ == '__main__':
+    main()

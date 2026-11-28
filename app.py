@@ -1,4 +1,5 @@
 import difflib
+import json
 import logging
 import math
 import os
@@ -6,10 +7,12 @@ import re
 from collections import defaultdict
 
 import joblib
-import numpy as np
 import pandas as pd
 from flask import Flask, jsonify, request
 from flask_cors import CORS
+
+from rent_model import (DEFAULT_FURNISHING, FURNISHING_VALUES, METADATA_PATH,
+                        MODEL_PATH, make_frame)
 
 app = Flask(__name__)
 CORS(app)
@@ -118,18 +121,10 @@ IMAGE_TO_ID = {}
 for _id, _row in DETAILS.items():
     IMAGE_TO_ID.setdefault(_row['first_image_url'], _id)
 
-model = joblib.load('model.joblib')
-city_encoder = joblib.load('city_encoder.joblib')
-location_encoder = joblib.load('location_encoder.joblib')
-
-# City -> locations the model actually knows about (used by /locations and /predict)
-KNOWN_LOCATIONS = {}
-if not df.empty:
-    _known = set(location_encoder.classes_)
-    for _city in city_encoder.classes_:
-        KNOWN_LOCATIONS[_city] = sorted(
-            loc for loc in df.loc[df['city'] == _city, 'location'].unique() if loc in _known
-        )
+# Single sklearn Pipeline + the cities/locations it was trained on (see train.py)
+model = joblib.load(MODEL_PATH)
+with open(METADATA_PATH, encoding='utf-8') as _fh:
+    KNOWN_LOCATIONS = json.load(_fh)['locations']
 
 
 # --------------------------------------------------------------------------
@@ -236,6 +231,7 @@ def predict():
 
     city = str(data['city']).strip()
     location = str(data['location']).strip()
+    furnishing = str(data.get('furnishing') or DEFAULT_FURNISHING).strip().lower()
 
     try:
         bhk = int(data['bhk'])
@@ -247,6 +243,8 @@ def predict():
         return _error('BHK must be at least 1', 400)
     if not math.isfinite(area) or area <= 0:
         return _error('Area must be greater than 0', 400)
+    if furnishing not in FURNISHING_VALUES:
+        return _error(f"furnishing must be one of: {', '.join(FURNISHING_VALUES)}", 400)
 
     if city not in KNOWN_LOCATIONS:
         return _error(f"Unsupported city '{city}'", 422, supported_cities=sorted(KNOWN_LOCATIONS))
@@ -256,15 +254,7 @@ def predict():
         return _error(f"Unknown location '{location}' for {city}", 422, suggestions=suggestions)
 
     try:
-        features = np.array([[
-            bhk,
-            area,
-            city_encoder.transform([city])[0],
-            location_encoder.transform([location])[0],
-            bhk * area,  # BHK-Area interaction
-            bhk ** 2,    # BHK squared
-        ]])
-        prediction = float(model.predict(features)[0])
+        prediction = float(model.predict(make_frame(city, location, bhk, area, furnishing))[0])
     except Exception:
         log.exception("Prediction failed")
         return _error('An error occurred while processing your request', 500)
@@ -272,7 +262,8 @@ def predict():
     return jsonify({
         'success': True,
         'prediction': f"₹{prediction:,.2f}",
-        'details': {'city': city, 'location': location, 'bhk': bhk, 'area': area},
+        'details': {'city': city, 'location': location, 'bhk': bhk, 'area': area,
+                    'furnishing': furnishing},
     })
 
 
