@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: room-finder-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --config gunicorn.conf.py
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      # Set to your frontend's URL once it is deployed, e.g. https://room-finder.vercel.app
+      - key: CORS_ORIGINS
+        value: "*"

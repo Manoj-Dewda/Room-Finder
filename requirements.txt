@@ -5,5 +5,3 @@ joblib
 flask
 gunicorn
 flask-cors
-folium
-geopy

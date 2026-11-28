@@ -15,8 +15,32 @@ python app.py                  # http://127.0.0.1:5000
 ```
 
 Environment variables: `FLASK_DEBUG=1` (off by default), `HOST` (default
-`127.0.0.1`), `PORT` (default `5000`). In production the `Procfile` runs
-`gunicorn app:app`.
+`127.0.0.1`), `PORT` (default `5000`), `CORS_ORIGINS` (comma-separated allowed
+frontend origins, default `*`), `WEB_CONCURRENCY` (gunicorn workers, default 1).
+In production the `Procfile` runs `gunicorn app:app --config gunicorn.conf.py`.
+`GET /health` is the health-check endpoint.
+
+`requirements-extra.txt` (folium, geopy) is only for `property_map.py` and is
+not needed to run the API.
+
+## Deploy (free) on Render
+
+The API is a long-running Flask process that loads a pandas/scikit-learn model
+(~270 MB RAM), so it fits a Render free web service. Vercel and Netlify suit a
+static or JS frontend, not this API.
+
+1. Push this repo to GitHub.
+2. On [render.com](https://render.com): **New → Blueprint**, pick the repo.
+   `render.yaml` supplies the build/start commands, Python 3.11 and the
+   `/health` check. (Or **New → Web Service** with build
+   `pip install -r requirements.txt` and start
+   `gunicorn app:app --config gunicorn.conf.py`.)
+3. When your frontend has a URL, set `CORS_ORIGINS` to it in the Render
+   dashboard and point the frontend at `https://<service>.onrender.com`.
+
+Free-tier caveats (check Render's current limits): the service sleeps after
+~15 minutes without traffic and the first request after that takes roughly a
+minute to wake it; RAM is 512 MB, so keep to one worker.
 
 ## API
 

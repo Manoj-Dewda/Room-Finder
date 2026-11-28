@@ -15,7 +15,10 @@ from rent_model import (DEFAULT_FURNISHING, FURNISHING_VALUES, METADATA_PATH,
                         MODEL_PATH, make_frame)
 
 app = Flask(__name__)
-CORS(app)
+# Comma-separated list of allowed frontend origins; defaults to any origin for local dev.
+# In production set e.g. CORS_ORIGINS=https://your-frontend.example.com
+_origins = [o.strip() for o in os.environ.get('CORS_ORIGINS', '*').split(',') if o.strip()]
+CORS(app, origins=_origins)
 logging.basicConfig(level=logging.INFO)
 log = app.logger
 
@@ -129,6 +132,12 @@ with open(METADATA_PATH, encoding='utf-8') as _fh:
 # --------------------------------------------------------------------------
 # Routes
 # --------------------------------------------------------------------------
+@app.route('/health')
+def health():
+    """Liveness/readiness probe for load balancers and container platforms."""
+    return jsonify({'status': 'ok' if not df.empty else 'degraded', 'listings': len(df)})
+
+
 @app.route('/locations')
 def get_locations():
     """Cities and the locations the price model supports."""
