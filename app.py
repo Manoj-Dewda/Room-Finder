@@ -175,6 +175,57 @@ _LOC_CANON = {c: {loc.lower(): loc for loc in locs} for c, locs in KNOWN_LOCATIO
 # --------------------------------------------------------------------------
 # Routes
 # --------------------------------------------------------------------------
+API_INDEX = {
+    'name': 'Room Finder API',
+    'description': 'Rental listings search and rent price estimates for Lucknow and Noida.',
+    'endpoints': {
+        'GET /health': 'service status',
+        'GET /search': 'params: location, city, budget, page, limit (max 50)',
+        'GET /property-details': 'param: id (from /search results)',
+        'GET /locations': 'cities and locations supported by the price model',
+        'POST /predict': 'JSON or form: city, location, bhk, area, optional furnishing',
+    },
+    'examples': ['/search?city=Noida&limit=5', '/search?city=Lucknow&location=gomti&budget=20000',
+                 '/locations'],
+}
+
+_INDEX_HTML = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Room Finder API</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:42rem;margin:2rem auto;padding:0 1rem;color:#222}
+code{background:#f2f2f2;padding:.1em .35em;border-radius:4px}li{margin:.4rem 0}a{color:#0b5fff}</style></head>
+<body><h1>Room Finder API</h1>
+<p>Rental listings search and rent price estimates for Lucknow and Noida. This is a JSON API; it has no web page of its own.</p>
+<h2>Try it</h2><ul>
+<li><a href="/search?city=Noida&amp;limit=5">/search?city=Noida&amp;limit=5</a></li>
+<li><a href="/search?city=Lucknow&amp;location=gomti&amp;budget=20000">/search?city=Lucknow&amp;location=gomti&amp;budget=20000</a></li>
+<li><a href="/locations">/locations</a></li>
+<li><a href="/health">/health</a></li></ul>
+<h2>All endpoints</h2><ul>
+<li><code>GET /search</code> &mdash; <code>location</code>, <code>city</code>, <code>budget</code>, <code>page</code>, <code>limit</code> (max 50)</li>
+<li><code>GET /property-details?id=&lt;id&gt;</code> &mdash; id comes from <code>/search</code> results</li>
+<li><code>GET /locations</code> &mdash; supported cities and locations</li>
+<li><code>POST /predict</code> &mdash; JSON or form: <code>city</code>, <code>location</code>, <code>bhk</code>, <code>area</code>, optional <code>furnishing</code>.
+ Needs a POST, so opening it in the address bar shows &ldquo;Method Not Allowed&rdquo;.</li></ul>
+</body></html>"""
+
+
+@app.route('/')
+@limiter.exempt
+def index():
+    """Landing page for browsers, JSON index for API clients."""
+    best = request.accept_mimetypes.best_match(['application/json', 'text/html'])
+    if best == 'text/html' and request.accept_mimetypes[best] > request.accept_mimetypes['application/json']:
+        return _INDEX_HTML
+    return jsonify(API_INDEX)
+
+
+@app.route('/favicon.ico')
+@limiter.exempt
+def favicon():
+    return '', 204
+
+
 @app.route('/health')
 @limiter.exempt
 def health():

@@ -112,3 +112,21 @@ def test_metadata_locations_match_app(client, known_locations):
 
 def test_listings_cities_covered_by_model(df, known_locations):
     assert set(df['city']) <= set(known_locations)
+
+
+def test_root_serves_html_to_browsers(client):
+    resp = client.get('/', headers={'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8'})
+    assert resp.status_code == 200 and resp.mimetype == 'text/html'
+    body = resp.get_data(as_text=True)
+    assert '/search?city=Noida' in body and 'POST /predict' in body
+
+
+def test_root_serves_json_to_api_clients(client):
+    for headers in ({}, {'Accept': 'application/json'}, {'Accept': '*/*'}):
+        resp = client.get('/', headers=headers)
+        assert resp.status_code == 200 and resp.is_json, headers
+        assert 'POST /predict' in resp.get_json()['endpoints']
+
+
+def test_favicon_is_not_a_404(client):
+    assert client.get('/favicon.ico').status_code == 204
