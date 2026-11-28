@@ -19,8 +19,7 @@ CORS(app)
 logging.basicConfig(level=logging.INFO)
 log = app.logger
 
-# NOTE: despite the name, these two files cover BOTH Lucknow and Noida
-# (the final_noida_* files are duplicates of the Noida rows inside them).
+# NOTE: despite the name, these two files cover BOTH Lucknow and Noida.
 LISTINGS_CSV = 'final_lkn_out.csv'
 DETAILS_CSV = 'final_lkn_in.csv'
 MAX_PAGE_SIZE = 50

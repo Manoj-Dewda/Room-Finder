@@ -56,7 +56,8 @@ with larger misses on expensive or unusual properties.
 
 - `final_lkn_out.csv` — search listings. **Despite the name it contains both
   Lucknow and Noida.** `final_lkn_in.csv` holds the matching detail pages.
-- `final_noida_*.csv` and `lucknow_out.csv` are not used by the app.
+- `lucknow_out.csv` is an older, partial scrape and is not used by the app.
+- `property_images/` (scraped photos) is git-ignored; listings reference their photos by URL.
 - Data was scraped from housing.com. Check their terms before deploying publicly.
 - The listings file has no listing URL, so details are matched to listings on
   (image, area, BHK); a small number of matches are approximate.

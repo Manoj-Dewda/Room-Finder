@@ -6,3 +6,6 @@ venv/
 geocoding_progress.csv
 property_map.html
 .DS_Store
+
+# Scraped listing photos: not served by the app; the CSVs already hold image URLs
+property_images/
