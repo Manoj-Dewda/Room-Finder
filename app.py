@@ -12,6 +12,7 @@ app = Flask(__name__)
 CORS(app)
 
 CSV_FILE_PATH = 'final_lkn_out.csv'
+MAX_PAGE_SIZE = 50
 
 # Initialize DataFrame
 df = pd.DataFrame()
@@ -19,6 +20,7 @@ df = pd.DataFrame()
 try:
     # Load and clean data
     df = pd.read_csv(CSV_FILE_PATH)
+    df.columns = df.columns.str.strip().str.lower()  # CSV schemas differ in case (Location/location)
     print(f"✅ Successfully loaded {len(df)} rows from {CSV_FILE_PATH}")
     print(f"📋 Columns: {df.columns.tolist()}")
     
@@ -91,7 +93,7 @@ def search_rooms():
             'location': re.sub(r'\s+', ' ', request.args.get('location', '').strip()).lower(),
             'budget': request.args.get('budget', '').strip(),
             'page': max(1, request.args.get('page', 1, type=int)),
-            'limit': max(1, request.args.get('limit', 12, type=int))
+            'limit': min(MAX_PAGE_SIZE, max(1, request.args.get('limit', 12, type=int)))
         }
 
         print(f"\n🔍 New search request:")
@@ -119,9 +121,9 @@ def search_rooms():
         if params['location']:
             location_query = params['location']
             mask = (
-                filtered_df['subtitle'].str.lower().str.contains(location_query, na=False) |
-                filtered_df['title'].str.lower().str.contains(location_query, na=False) |
-                filtered_df['Location'].str.lower().str.contains(location_query, na=False)  # Added Location column
+                filtered_df['subtitle'].str.lower().str.contains(location_query, regex=False, na=False) |
+                filtered_df['title'].str.lower().str.contains(location_query, regex=False, na=False) |
+                filtered_df['location'].str.lower().str.contains(location_query, regex=False, na=False)
             )
             filtered_df = filtered_df[mask]
             print(f"📍 Location filter applied: {len(filtered_df)} rows remaining")
@@ -162,11 +164,8 @@ def search_rooms():
         })
         
     except Exception as e:
-        print(f"🚨 Error processing request: {str(e)}")
-        return jsonify({
-            'error': 'Internal server error',
-            'details': str(e)
-        }), 500
+        app.logger.exception("Error processing /search request")
+        return jsonify({'error': 'Internal server error'}), 500
 
 model = joblib.load('model.joblib')
 city_encoder = joblib.load('city_encoder.joblib')
@@ -239,4 +238,6 @@ def predict():
         })
 
 if __name__ == '__main__':
-    app.run(debug=True, host='0.0.0.0', port=5000)
+    app.run(debug=os.environ.get('FLASK_DEBUG') == '1',
+            host=os.environ.get('HOST', '127.0.0.1'),
+            port=int(os.environ.get('PORT', 5000)))

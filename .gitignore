@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+geocoding_progress.csv
+property_map.html
+.DS_Store
