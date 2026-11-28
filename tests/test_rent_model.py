@@ -63,7 +63,8 @@ def tiny_csv(tmp_path):
 
 def test_load_training_data(tiny_csv):
     data = load_training_data(tiny_csv)
-    assert list(data.columns) == ['price', 'bhk', 'sqft', 'city', 'location', 'furnishing']
+    assert list(data.columns) == ['price', 'bhk', 'sqft', 'city', 'location', 'furnishing', 'key']
+    assert data['key'].is_unique
     assert sorted(data['price']) == [10000, 12000, 13000, 15000]
     assert data['bhk'].tolist().count(3) == 1
     assert data['furnishing'].isin(FURNISHING_VALUES).all()
@@ -90,7 +91,7 @@ def synthetic_frame(n=60):
 
 def test_build_pipeline_fit_predict_and_unseen_location():
     frame = synthetic_frame()
-    model = build_pipeline(n_estimators=10).fit(frame[FEATURES], frame['price'])
+    model = build_pipeline(max_iter=20).fit(frame[FEATURES], frame['price'])
     preds = model.predict(frame[FEATURES])
     assert preds.shape == (len(frame),) and np.isfinite(preds).all() and (preds > 0).all()
     unseen = model.predict(make_frame('Lucknow', 'Never Seen', 2, 900, 'fully furnished'))

@@ -3,13 +3,15 @@
   "source": "final_lkn_out.csv",
   "rows": 4196,
   "cv_model": {
-    "mae": 6590.9,
-    "median_ae": 3035.96,
-    "r2": 0.812
+    "mae": 6497.58,
+    "median_ae": 3205.24,
+    "median_ape": 0.124,
+    "r2": 0.824
   },
   "cv_baseline": {
     "mae": 10009.18,
     "median_ae": 5670.7,
+    "median_ape": 0.221,
     "r2": 0.674
   },
   "locations": {

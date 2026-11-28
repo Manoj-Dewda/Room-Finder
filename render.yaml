@@ -13,6 +13,6 @@ services:
       # the real client IP. Verify with the probe in the README; wrong values fail safe.
       - key: TRUSTED_PROXY_HOPS
         value: "2"
-      # Set to your frontend's URL once it is deployed, e.g. https://room-finder.vercel.app
+      # Browser origins allowed to call the API: the Vercel site plus local development
       - key: CORS_ORIGINS
-        value: "*"
+        value: "https://room-finder-ruby.vercel.app,http://localhost:5173,http://localhost:4173"

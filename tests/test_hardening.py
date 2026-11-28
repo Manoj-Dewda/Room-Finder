@@ -108,8 +108,15 @@ def test_predict_rate_limited(client, app_module):
         limiter.reset()
 
 
-def test_model_predicts_single_threaded(app_module):
-    assert app_module.model.regressor_.named_steps['forest'].n_jobs == 1
+def test_rent_never_falls_as_flat_gets_bigger(app_module):
+    import numpy as np
+    from rent_model import make_frame
+    for city, loc in [('Lucknow', 'Gomti Nagar'), ('Noida', 'Sector 137')]:
+        by_area = [app_module.model.predict(make_frame(city, loc, 2, a, 'semi furnished'))[0]
+                   for a in range(500, 2501, 25)]
+        assert np.all(np.diff(by_area) >= -1e-6), city
+        by_bhk = [app_module.model.predict(make_frame(city, loc, b, 1200, 'semi furnished'))[0] for b in range(1, 6)]
+        assert np.all(np.diff(by_bhk) >= -1e-6), city
 
 
 def test_metadata_has_row_counts_for_every_location(app_module):

@@ -9,11 +9,12 @@ import re
 import numpy as np
 import pandas as pd
 from sklearn.compose import ColumnTransformer, TransformedTargetRegressor
-from sklearn.ensemble import RandomForestRegressor
+from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder
 
 MODEL_PATH = 'rent_model.joblib'
+ESTIMATES_PATH = 'listing_estimates.csv'
 METADATA_PATH = 'model_metadata.json'
 
 NUMERIC = ['bhk', 'sqft']
@@ -36,6 +37,26 @@ def parse_area(value):
     return float(digits) if digits else None
 
 
+def listing_keys(raw):
+    """Stable identity for a listing row, computed from the raw CSV columns.
+
+    Training and serving both call this on the freshly-read CSV (columns lowercased,
+    before any cleaning), so a listing gets the same key in both places.
+    """
+    cols = ['title', 'subtitle', 'price', 'area', 'property_details', 'city', 'location']
+    parts = []
+    for col in cols:
+        values = raw[col] if col in raw.columns else pd.Series('', index=raw.index)
+        values = values.fillna('').astype(str).str.strip().str.lower()
+        if col == 'price':
+            values = values.str.replace(r'[^\d]', '', regex=True)
+        parts.append(values)
+    key = parts[0]
+    for part in parts[1:]:
+        key = key + '|' + part
+    return key
+
+
 def load_training_data(path):
     """Read the listings CSV and return a clean frame of FEATURES + price."""
     raw = pd.read_csv(path)
@@ -53,6 +74,7 @@ def load_training_data(path):
         'city': raw['city'].astype(str).str.strip(),
         'location': raw['location'].astype(str).str.strip(),
         'furnishing': raw['property_details'].fillna('').astype(str).str.strip().str.lower(),
+        'key': listing_keys(raw),
     })
     frame = frame.dropna(subset=['price', 'bhk', 'sqft'])
     frame = frame[(frame['city'] != '') & (frame['location'] != '')]
@@ -62,19 +84,27 @@ def load_training_data(path):
     return frame.reset_index(drop=True)
 
 
-def build_pipeline(n_estimators=300, random_state=0):
-    """One-hot categoricals, log-transformed target, random forest."""
+def build_pipeline(max_iter=800, random_state=0):
+    """One-hot categoricals, log-transformed target, monotonic gradient-boosted trees.
+
+    Rent is constrained to never fall as sq ft or BHK rise. An unconstrained random
+    forest memorised exact sq ft values (1,000 -> 1,050 -> 1,100 sq ft gave
+    12.6k -> 15.3k -> 13.5k), which the live estimator would expose. With the
+    constraint, cross-validated MAE also improved slightly (see train.py output).
+    """
     encode = ColumnTransformer(
         [('categories',
           OneHotEncoder(handle_unknown='infrequent_if_exist', min_frequency=3, sparse_output=False),
           CATEGORICAL)],
         remainder='passthrough',
-    )
-    forest = RandomForestRegressor(
-        n_estimators=n_estimators, min_samples_leaf=2, random_state=random_state, n_jobs=-1)
+        verbose_feature_names_out=False,
+    ).set_output(transform='pandas')  # named columns, so monotonic_cst can refer to them
+    boosted = HistGradientBoostingRegressor(
+        learning_rate=0.05, max_iter=max_iter, min_samples_leaf=5,
+        monotonic_cst={'sqft': 1, 'bhk': 1}, random_state=random_state)
     # Rents are right-skewed; fitting log(price) stops a few huge listings dominating
     return TransformedTargetRegressor(
-        regressor=Pipeline([('encode', encode), ('forest', forest)]),
+        regressor=Pipeline([('encode', encode), ('model', boosted)]),
         func=np.log, inverse_func=np.exp,
     )
 

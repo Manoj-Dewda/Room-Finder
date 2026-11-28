@@ -14,16 +14,21 @@ import sklearn
 from sklearn.metrics import mean_absolute_error, median_absolute_error, r2_score
 from sklearn.model_selection import KFold
 
-from rent_model import (FEATURES, METADATA_PATH, MODEL_PATH, build_pipeline,
-                        load_training_data)
+import pandas as pd
+
+from rent_model import (ESTIMATES_PATH, FEATURES, METADATA_PATH, MODEL_PATH,
+                        build_pipeline, load_training_data)
 
 DATA_PATH = 'final_lkn_out.csv'  # contains both Lucknow and Noida listings
 
 
 def metrics(y_true, y_pred):
+    y_true, y_pred = np.asarray(y_true, dtype=float), np.asarray(y_pred, dtype=float)
     return {
         'mae': round(float(mean_absolute_error(y_true, y_pred)), 1),
         'median_ae': round(float(median_absolute_error(y_true, y_pred)), 1),
+        # Median absolute percentage error: drives the "typical range" shown in the app
+        'median_ape': round(float(np.median(np.abs(y_pred - y_true) / y_true)), 4),
         'r2': round(float(r2_score(y_true, y_pred)), 3),
     }
 
@@ -32,20 +37,25 @@ def cross_validate(data, folds=5):
     """5-fold CV of the model and of a naive baseline.
 
     Baseline: city median price-per-sqft x area, i.e. what you'd do without ML.
+    Also returns out-of-fold predictions: each listing priced by a model that never saw it,
+    which is what the app compares asking rents against.
     """
     model_scores, base_scores = [], []
+    oof = np.full(len(data), np.nan)
     for train_idx, test_idx in KFold(folds, shuffle=True, random_state=0).split(data):
         train, test = data.iloc[train_idx], data.iloc[test_idx]
 
-        model = build_pipeline(n_estimators=200).fit(train[FEATURES], train['price'])
-        model_scores.append(metrics(test['price'], model.predict(test[FEATURES])))
+        model = build_pipeline().fit(train[FEATURES], train['price'])
+        pred = model.predict(test[FEATURES])
+        oof[test_idx] = pred
+        model_scores.append(metrics(test['price'], pred))
 
         ppsf = (train['price'] / train['sqft']).groupby(train['city']).median()
         base_pred = test['sqft'] * test['city'].map(ppsf).fillna(ppsf.median())
         base_scores.append(metrics(test['price'], base_pred))
 
     mean = lambda scores: {k: round(float(np.mean([s[k] for s in scores])), 3) for k in scores[0]}
-    return mean(model_scores), mean(base_scores)
+    return mean(model_scores), mean(base_scores), oof
 
 
 def main():
@@ -54,7 +64,9 @@ def main():
     print(f"Training rows after cleaning/dedup: {len(data)}")
     print(data.groupby('city').size().to_string())
 
-    cv_model, cv_baseline = cross_validate(data)
+    cv_model, cv_baseline, oof = cross_validate(data)
+    pd.DataFrame({'key': data['key'], 'estimate': np.round(oof).astype(int)}) \
+        .drop_duplicates('key').to_csv(ESTIMATES_PATH, index=False)
     print(f"\n5-fold CV   model:    {cv_model}")
     print(f"5-fold CV   baseline: {cv_baseline}  (city median price/sqft x area)")
 
@@ -79,7 +91,7 @@ def main():
     }
     with open(METADATA_PATH, 'w', encoding='utf-8') as fh:
         json.dump(metadata, fh, indent=2, ensure_ascii=False)
-    print(f"\nSaved {MODEL_PATH} and {METADATA_PATH}")
+    print(f"\nSaved {MODEL_PATH}, {METADATA_PATH} and {ESTIMATES_PATH} (out-of-fold estimates)")
 
 
 if __name__ == '__main__':

@@ -14,8 +14,9 @@ from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from rent_model import (DEFAULT_FURNISHING, FURNISHING_VALUES, METADATA_PATH,
-                        MODEL_PATH, make_frame)
+from rent_model import (DEFAULT_FURNISHING, ESTIMATES_PATH, FURNISHING_VALUES,
+                        METADATA_PATH, MODEL_PATH, extract_bhk, listing_keys,
+                        make_frame)
 
 app = Flask(__name__)
 # Comma-separated list of allowed frontend origins; defaults to any origin for local dev.
@@ -39,6 +40,11 @@ log = app.logger
 LISTINGS_CSV = 'final_lkn_out.csv'
 DETAILS_CSV = 'final_lkn_in.csv'
 MAX_PAGE_SIZE = 50
+SORTS = ('', 'price_asc', 'price_desc', 'value')
+MAX_COMPARABLES = 1000
+# Asking rents this far from the estimate are almost always a broken ad (e.g. a "10 BHK,
+# 5,000 sq ft" flat at 13,000): flag them instead of calling them bargains or rip-offs.
+UNUSUAL_BELOW, UNUSUAL_ABOVE = 0.4, 2.5
 MAX_PAGE = 100_000
 MAX_BHK = 20
 MIN_AREA, MAX_AREA = 50, 20000  # same sanity bounds the model was trained on
@@ -62,6 +68,8 @@ def load_listings(path):
     frame = pd.read_csv(path)
     # CSV schemas differ in case (Location vs location)
     frame.columns = frame.columns.str.strip().str.lower()
+    # Identity shared with train.py, computed before cleaning so both sides agree
+    frame['_key'] = listing_keys(frame)
 
     frame['price'] = pd.to_numeric(
         frame['price'].astype(str).str.replace('₹', '', regex=False).str.replace(',', '', regex=False).str.strip(),
@@ -77,6 +85,8 @@ def load_listings(path):
     for col, default in defaults.items():
         if col in frame.columns:
             frame[col] = frame[col].fillna(default).astype(str).str.strip()
+    # About a third of listings carry the scraper's placeholder "Not Found" as the project name
+    frame.loc[frame['subtitle'].str.lower() == 'not found', 'subtitle'] = ''
 
     # The same listing is scraped several times with different photos; serve (and train on) each once
     before = len(frame)
@@ -90,9 +100,25 @@ def load_listings(path):
         frame['title'] + ' | ' + frame['subtitle'] + ' | ' + frame['location']
     ).str.lower()
     frame['_city_lower'] = frame['city'].str.lower()
+    frame['_locality_lower'] = frame['location'].str.lower()
+    frame['bhk'] = frame['title'].map(extract_bhk).astype('Int64')
+    frame['_furnishing'] = frame['property_details'].str.strip().str.lower()
+    frame['_sqft'] = pd.to_numeric(frame['area'].str.replace(r'[^\d.]', '', regex=True), errors='coerce')
 
-    log.info("Loaded %d listings from %s (dropped %d invalid price, %d duplicates)",
-             len(frame), path, dropped, before - len(frame))
+    # Out-of-fold model estimate per listing (from train.py): what a model that never
+    # saw this listing predicts for it. Lets the UI say whether the asking rent is typical.
+    try:
+        estimates = pd.read_csv(ESTIMATES_PATH).set_index('key')['estimate']
+        frame['estimate'] = frame['_key'].map(estimates).astype('Int64')
+    except FileNotFoundError:
+        frame['estimate'] = pd.array([pd.NA] * len(frame), dtype='Int64')
+    frame['_value'] = frame['price'] / frame['estimate'].astype('float')
+    frame['unusual'] = (frame['_value'] < UNUSUAL_BELOW) | (frame['_value'] > UNUSUAL_ABOVE)
+    # Best-value sort must not surface broken ads first
+    frame.loc[frame['unusual'], '_value'] = float('nan')
+
+    log.info("Loaded %d listings from %s (dropped %d invalid price, %d duplicates, %d with estimates)",
+             len(frame), path, dropped, before - len(frame), int(frame['estimate'].notna().sum()))
     return frame
 
 
@@ -161,8 +187,6 @@ for _id, _row in DETAILS.items():
 
 # Single sklearn Pipeline + the cities/locations it was trained on (see train.py)
 model = joblib.load(MODEL_PATH)
-# Predict one row at a time; the forest's own thread fan-out only adds overhead on a small CPU
-model.regressor_.named_steps['forest'].n_jobs = 1
 with open(METADATA_PATH, encoding='utf-8') as _fh:
     _meta = json.load(_fh)
 KNOWN_LOCATIONS = _meta['locations']
@@ -180,8 +204,9 @@ API_INDEX = {
     'description': 'Rental listings search and rent price estimates for Lucknow and Noida.',
     'endpoints': {
         'GET /health': 'service status',
-        'GET /search': 'params: location, city, budget, page, limit (max 50)',
+        'GET /search': 'params: location, locality, city, bhk, furnishing, min_area, max_area, budget, sort, page, limit (max 50)',
         'GET /property-details': 'param: id (from /search results)',
+        'GET /comparables': 'asking rents (+ estimates) for city + locality (+ bhk, furnishing, min_area, max_area)',
         'GET /locations': 'cities and locations supported by the price model',
         'GET /model-info': 'model accuracy (cross-validated) and training details',
         'POST /predict': 'JSON or form: city, location, bhk, area, optional furnishing',
@@ -240,11 +265,14 @@ def health():
 def model_info():
     """How the price model was trained and how accurate it is (cross-validated)."""
     return jsonify({
-        'algorithm': 'Random forest on log(rent), one-hot city/location/furnishing',
+        'algorithm': 'Gradient-boosted trees on log(rent), monotonic in sq ft and BHK; '
+                     'one-hot city/locality/furnishing',
         'training_rows': _meta.get('rows'),
         'cv_model': _meta.get('cv_model'),
         'cv_baseline': _meta.get('cv_baseline'),
         'baseline': 'city median price per sq.ft x area',
+        # Half-width of the "typical range" band the UI draws around an estimate
+        'typical_error_pct': (_meta.get('cv_model') or {}).get('median_ape'),
         'locations': {city: len(locs) for city, locs in KNOWN_LOCATIONS.items()},
     })
 
@@ -274,6 +302,68 @@ def get_property_details():
     return jsonify(cleaned)
 
 
+def _area_range():
+    """Optional min_area/max_area query params -> (min, max) floats, or an error string."""
+    bounds = []
+    for name in ('min_area', 'max_area'):
+        raw = request.args.get(name, '').strip()
+        if not raw:
+            bounds.append(None)
+            continue
+        try:
+            value = float(raw)
+        except ValueError:
+            return None, f'{name} must be a number'
+        if not math.isfinite(value) or value < 0:
+            return None, f'{name} must be a positive number'
+        bounds.append(value)
+    if bounds[0] is not None and bounds[1] is not None and bounds[0] > bounds[1]:
+        return None, 'min_area must not exceed max_area'
+    return tuple(bounds), None
+
+
+def _area_mask(frame, bounds):
+    low, high = bounds
+    mask = pd.Series(True, index=frame.index)
+    if low is not None:
+        mask &= frame['_sqft'] >= low
+    if high is not None:
+        mask &= frame['_sqft'] <= high
+    return mask
+
+
+@app.route('/comparables')
+def comparables():
+    """All asking rents for one locality and size, sorted: the hero's strip plot."""
+    city = request.args.get('city', '').strip().lower()
+    locality = request.args.get('locality', '').strip().lower()
+    bhk = request.args.get('bhk', '').strip()
+    if not city or not locality:
+        return jsonify({'error': 'city and locality are required'}), 400
+    if bhk and bhk not in ('1', '2', '3', '4'):
+        return jsonify({'error': 'bhk must be 1, 2, 3 or 4 (4 means 4 or more)'}), 400
+    furnishing = request.args.get('furnishing', '').strip().lower()
+    if furnishing and furnishing not in FURNISHING_VALUES:
+        return jsonify({'error': f"furnishing must be one of: {', '.join(FURNISHING_VALUES)}"}), 400
+    bounds, error = _area_range()
+    if error:
+        return jsonify({'error': error}), 400
+    if df.empty:
+        return jsonify({'count': 0, 'prices': [], 'items': []})
+    mask = (df['_city_lower'] == city) & (df['_locality_lower'] == locality)
+    if bhk:
+        size = df['bhk'].fillna(0)
+        mask &= (size >= 4) if bhk == '4' else (size == int(bhk))
+    mask &= _area_mask(df, bounds)
+    if furnishing:
+        mask &= df['_furnishing'] == furnishing
+    rows = df.loc[mask, ['price', 'estimate', 'unusual']].sort_values('price', kind='stable').head(MAX_COMPARABLES)
+    # Each listing's own out-of-fold estimate lets the UI colour it exactly as its card does
+    items = [{'price': int(p), 'estimate': None if pd.isna(e) else int(e), 'unusual': bool(u)}
+             for p, e, u in zip(rows['price'], rows['estimate'], rows['unusual'])]
+    return jsonify({'count': int(mask.sum()), 'prices': [i['price'] for i in items], 'items': items})
+
+
 @app.route('/search', methods=['GET'])
 def search_rooms():
     """Handle room search requests with filtering and pagination"""
@@ -284,7 +374,20 @@ def search_rooms():
             'budget': request.args.get('budget', '').strip(),
             'page': min(MAX_PAGE, max(1, request.args.get('page', 1, type=int))),
             'limit': min(MAX_PAGE_SIZE, max(1, request.args.get('limit', 12, type=int))),
+            'locality': request.args.get('locality', '').strip().lower(),
+            'bhk': request.args.get('bhk', '').strip(),
+            'sort': request.args.get('sort', '').strip(),
+            'furnishing': request.args.get('furnishing', '').strip().lower(),
         }
+        if params['furnishing'] and params['furnishing'] not in FURNISHING_VALUES:
+            return jsonify({'error': f"furnishing must be one of: {', '.join(FURNISHING_VALUES)}"}), 400
+        if params['sort'] not in SORTS:
+            return jsonify({'error': f"sort must be one of: {', '.join(s for s in SORTS if s)}"}), 400
+        if params['bhk'] and params['bhk'] not in ('1', '2', '3', '4'):
+            return jsonify({'error': 'bhk must be 1, 2, 3 or 4 (4 means 4 or more)'}), 400
+        area_bounds, area_error = _area_range()
+        if area_error:
+            return jsonify({'error': area_error}), 400
 
         if df.empty:
             return jsonify({
@@ -303,6 +406,19 @@ def search_rooms():
         if params['location']:
             mask &= df['_search_text'].str.contains(params['location'], regex=False, na=False)
 
+        if params['locality']:
+            mask &= df['_locality_lower'] == params['locality']
+
+        if params['bhk']:
+            wanted = int(params['bhk'])
+            bhk = df['bhk'].fillna(0)
+            mask &= (bhk >= 4) if wanted == 4 else (bhk == wanted)
+
+        mask &= _area_mask(df, area_bounds)
+
+        if params['furnishing']:
+            mask &= df['_furnishing'] == params['furnishing']
+
         if params['budget']:
             try:
                 max_budget = float(params['budget'])
@@ -313,12 +429,21 @@ def search_rooms():
                 return jsonify({'error': 'budget must be a positive number'}), 400
 
         filtered_df = df[mask]
+        if params['sort'] == 'price_asc':
+            filtered_df = filtered_df.sort_values('price', kind='stable')
+        elif params['sort'] == 'price_desc':
+            filtered_df = filtered_df.sort_values('price', ascending=False, kind='stable')
+        elif params['sort'] == 'value':
+            # Furthest below the model's estimate first; listings without an estimate last
+            filtered_df = filtered_df.sort_values('_value', kind='stable', na_position='last')
         total_results = len(filtered_df)
         total_pages = math.ceil(total_results / params['limit'])
         offset = (params['page'] - 1) * params['limit']
 
         page_df = filtered_df.iloc[offset:offset + params['limit']]
-        results = page_df.drop(columns=['_search_text', '_city_lower']).to_dict(orient='records')
+        public = page_df.drop(columns=[c for c in page_df.columns if c.startswith('_')])
+        # Nullable ints (bhk, estimate) -> plain ints or None, so the JSON never contains NaN
+        results = public.astype(object).where(public.notna(), None).to_dict(orient='records')
 
         return jsonify({
             'results': results,
