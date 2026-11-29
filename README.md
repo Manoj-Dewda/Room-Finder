@@ -1,15 +1,18 @@
 # Room Finder
 
+[![CI](https://github.com/Manoj-Dewda/Room-Finder/actions/workflows/ci.yml/badge.svg)](https://github.com/Manoj-Dewda/Room-Finder/actions/workflows/ci.yml)
+
 Is that rent fair? Room Finder estimates what a flat in Lucknow or Noida should
 rent for, and marks every one of 4,196 real listings as below, around or above
 what similar flats ask.
 
 **Live site:** https://room-finder-ruby.vercel.app ·
 **API:** https://room-finder-api.onrender.com
-(free hosting: the first request after an idle spell takes up to a minute)
 
 **Stack:** React + TypeScript (Vite) · Flask · scikit-learn · pandas · pytest ·
 GitHub Actions · Vercel (frontend) · Render (API)
+
+[![Room Finder rent check](docs/screenshot.png)](https://room-finder-ruby.vercel.app)
 
 ## Features
 
@@ -129,6 +132,11 @@ select this repo. It sets the build and start commands, Python 3.11 and the
 `frontend` (Vite is auto-detected), and deploy. Then set `CORS_ORIGINS` on
 Render to the Vercel URL.
 
+**Keeping it awake.** Render's free tier sleeps after 15 idle minutes and takes
+30-60 s to wake. `.github/workflows/keep-warm.yml` pings `/health` every 10
+minutes so visitors don't wait; one always-on service fits in Render's 750 free
+hours a month. The frontend still shows a "waking up" notice if a ping is missed.
+
 Configuration (environment variables): `CORS_ORIGINS`, `WEB_CONCURRENCY`
 (default 1), `WEB_THREADS` (default 4), `TRUSTED_PROXY_HOPS` (default 1),
 `FLASK_DEBUG`, `PORT`.
@@ -146,7 +154,8 @@ Configuration (environment variables): `CORS_ORIGINS`, `WEB_CONCURRENCY`
 
 ## Known limitations
 
-- Free hosting sleeps when idle, so the first visit can be slow.
+- Free hosting sleeps when idle. The keep-warm ping prevents this, but GitHub can
+  delay scheduled runs, so an occasional first visit may still be slow.
 - Rate limits are kept in memory. On Render they don't reliably identify clients
   behind its CDN yet, so treat them as best-effort.
 - The data is a one-time snapshot, so prices are not live.
