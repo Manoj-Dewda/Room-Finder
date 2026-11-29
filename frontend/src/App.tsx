@@ -24,7 +24,8 @@ export default function App() {
 
   const showListings = useCallback((f: ListingFilterRequest) => {
     setFilters({ ...EMPTY_FILTERS, city: f.city, locality: f.locality, bhk: f.bhk, furnishing: f.furnishing, area: f.area, sort: 'value' });
-    requestAnimationFrame(() => document.getElementById('listings')?.scrollIntoView({ behavior: 'smooth' }));
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    requestAnimationFrame(() => document.getElementById('listings')?.scrollIntoView({ behavior: still ? 'auto' : 'smooth' }));
   }, []);
 
   return (
@@ -59,7 +60,14 @@ export default function App() {
       )}
 
       <main className="wrap">
-        <RentSentence ready={ready} locations={locations} typicalError={typicalError} onShowListings={showListings} />
+        <RentSentence
+          ready={ready}
+          serverDown={status === 'down'}
+          locations={locations}
+          typicalError={typicalError}
+          listingCount={info?.training_rows ?? null}
+          onShowListings={showListings}
+        />
         <Listings ready={ready} typicalError={typicalError} filters={filters} setFilters={setFilters} />
         <Method info={info} />
       </main>

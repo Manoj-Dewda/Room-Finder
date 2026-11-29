@@ -9,7 +9,8 @@ export function Stamp({ kind, children }: { kind: string; children: ReactNode })
 
 /**
  * The fair-rent gauge: a scale centred on the model's estimate for this flat, a shaded
- * expected range (estimate ± the model's median error), and a triangle at the asking rent.
+ * expected range (estimate ± the model's median error), a tick at the estimate, and a triangle at
+ * the asking rent. A rent beyond the scale gets an arrow at the end instead of a triangle.
  */
 export function Gauge({
   price,
@@ -28,6 +29,7 @@ export function Gauge({
   const min = estimate * (1 - SPAN);
   const max = estimate * (1 + SPAN);
   const pos = (x: number) => Math.min(100, Math.max(0, ((x - min) / (max - min)) * 100));
+  const off = price < min ? ' is-off-low' : price > max ? ' is-off-high' : '';
 
   return (
     <div className={`gauge gauge-${size} is-${v.kind}`}>
@@ -37,9 +39,10 @@ export function Gauge({
         role="img"
         aria-label={`Asking ${rupees(price)}. Expected range for this flat ${rupees(v.low)} to ${rupees(v.high)}.`}
       >
-        <span className="gauge-marker" style={{ left: `${pos(price)}%` }} aria-hidden="true" />
+        <span className={`gauge-marker${off}`} style={{ left: `${pos(price)}%` }} aria-hidden="true" />
         <div className="gauge-track">
           <span className="gauge-band" style={{ left: `${pos(v.low)}%`, width: `${pos(v.high) - pos(v.low)}%` }} />
+          <span className="gauge-estimate" />
         </div>
         <div className="gauge-ends" aria-hidden="true">
           <span style={{ left: `${pos(v.low)}%` }}>{rupeesShort(v.low)}</span>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, CITIES, FURNISHING, type Listing, type Sort } from '../api';
+import { api, CancelledError, CITIES, FURNISHING, type Listing, type Sort } from '../api';
 import { EMPTY_FILTERS, SORTS, splitArea, writeUrl, type Filters } from '../lib/filters';
 import { formatFurnishing } from '../lib/rent';
 import { ListingCard } from './ListingCard';
@@ -50,7 +50,7 @@ export function Listings({
 
   useEffect(() => {
     if (!ready) return;
-    let cancelled = false;
+    const ctrl = new AbortController();
     const [minArea, maxArea] = splitArea(filters.area);
     setLoading(true);
     setError('');
@@ -67,17 +67,18 @@ export function Listings({
         sort: filters.sort,
         page,
         limit: PAGE_SIZE,
-      })
+      }, ctrl.signal)
       .then((d) => {
-        if (cancelled) return;
         setResults((prev) => (page === 1 ? d.results : [...prev, ...d.results]));
         setTotal(d.pagination.total_results);
+        setLoading(false);
       })
-      .catch((e) => !cancelled && setError(e.message))
-      .finally(() => !cancelled && setLoading(false));
-    return () => {
-      cancelled = true;
-    };
+      .catch((e) => {
+        if (e instanceof CancelledError) return;
+        setError(e.message);
+        setLoading(false);
+      });
+    return () => ctrl.abort();
   }, [ready, filters, page, reloadKey]);
 
   const [areaMin, areaMax] = splitArea(filters.area);
@@ -109,7 +110,7 @@ export function Listings({
           <h2 id="listings-heading">Listings</h2>
           <p className="muted" aria-live="polite">
             {ready && total !== null && !error
-              ? `${total.toLocaleString('en-IN')} ${total === 1 ? 'flat' : 'flats'}${loading && page === 1 ? ' · updating' : ''}`
+              ? `${total.toLocaleString('en-IN')} ${total === 1 ? 'flat' : 'flats'}`
               : ' '}
           </p>
         </div>
@@ -194,6 +195,16 @@ export function Listings({
             ))}
           </select>
         </label>
+
+        <button
+          className="button filters-done"
+          onClick={() => {
+            setPanelOpen(false);
+            document.getElementById('listings-heading')?.scrollIntoView({ block: 'start' });
+          }}
+        >
+          {total === null ? 'Show flats' : total === 0 ? 'No flats match' : `Show ${total.toLocaleString('en-IN')} ${total === 1 ? 'flat' : 'flats'}`}
+        </button>
       </div>
 
       {activeCount > 0 && (
@@ -241,7 +252,15 @@ export function Listings({
       {!error && firstLoad && (
         <div className="grid" aria-hidden="true">
           {Array.from({ length: 6 }, (_, i) => (
-            <div key={i} className="card card-placeholder" />
+            <div key={i} className="card card-placeholder">
+              <div className="card-photo" />
+              <div className="card-body">
+                <span className="bar bar-price" />
+                <span className="bar" />
+                <span className="bar bar-short" />
+                <span className="bar bar-gauge" />
+              </div>
+            </div>
           ))}
         </div>
       )}
@@ -249,11 +268,22 @@ export function Listings({
       {!error && !firstLoad && total === 0 && (
         <div className="empty">
           <p>{emptyHint}</p>
+          {activeCount > 0 && (
+            <button
+              className="button button-quiet"
+              onClick={() => {
+                setQuery('');
+                setFilters({ ...EMPTY_FILTERS, sort: filters.sort });
+              }}
+            >
+              Clear all filters
+            </button>
+          )}
         </div>
       )}
 
       {!error && results.length > 0 && (
-        <div className={`grid${loading && page === 1 ? ' is-loading' : ''}`}>
+        <div className={`grid${loading && page === 1 ? ' is-loading' : ''}`} aria-busy={loading && page === 1}>
           {results.map((l) => (
             <ListingCard key={l.id} listing={l} typicalError={typicalError} onOpen={setOpen} />
           ))}

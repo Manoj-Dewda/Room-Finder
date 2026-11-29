@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api, CITIES, FURNISHING, type City, type Furnishing } from '../api';
+import { api, CancelledError, CITIES, FURNISHING, type City, type Furnishing } from '../api';
 import { useTween } from '../hooks/useTween';
-import { naturalSort, roundRent, rupees, verdict, type VerdictKind } from '../lib/rent';
+import { naturalSort, roundRent, rupees } from '../lib/rent';
 
 export interface ListingFilterRequest {
   city: City;
@@ -70,8 +70,8 @@ type Item = { price: number; estimate: number | null; unusual: boolean };
 
 /**
  * Dot histogram of real asking rents. The shaded band is the expected range for the flat
- * described in the sentence; each dot is coloured by that listing's own verdict, exactly as
- * its card shows it.
+ * described in the sentence, and each dot is coloured by where it falls against that band,
+ * so the colours and the band always agree. Ads flagged as probably wrong are grey.
  */
 function Strip({ estimate, typicalError, items }: { estimate: number; typicalError: number; items: Item[] }) {
   const prices = items.map((i) => i.price);
@@ -84,13 +84,16 @@ function Strip({ estimate, typicalError, items }: { estimate: number; typicalErr
   const below = prices.filter((p) => p < lo).length;
   const above = prices.filter((p) => p > hi).length;
 
+  const kindOf = (i: Item) => (i.unusual ? 'unusual' : i.price < low ? 'below' : i.price > high ? 'above' : 'typical');
+  const counts = { below: 0, typical: 0, above: 0, unusual: 0 };
+  items.forEach((i) => counts[kindOf(i)]++);
+
   const stacks = new Array(COLUMNS).fill(0);
   const dots = items
     .filter((i) => i.price >= lo && i.price <= hi)
     .map((i) => {
       const col = Math.min(COLUMNS - 1, Math.floor((pos(i.price) / 100) * COLUMNS));
-      const kind: VerdictKind | 'none' = i.estimate ? verdict(i.price, i.estimate, typicalError, i.unusual).kind : 'none';
-      return { col, row: stacks[col]++, kind };
+      return { col, row: stacks[col]++, kind: kindOf(i) };
     });
   const tallest = Math.max(1, ...stacks);
   const dot = tallest > 10 ? 6 : 8;
@@ -103,7 +106,7 @@ function Strip({ estimate, typicalError, items }: { estimate: number; typicalErr
         className="strip-plot"
         style={{ height }}
         role="img"
-        aria-label={`${prices.length} asking rents; expected range ${rupees(roundRent(low))} to ${rupees(roundRent(high))}`}
+        aria-label={`${prices.length} asking rents against the expected range of ${rupees(roundRent(low))} to ${rupees(roundRent(high))}: ${counts.below} below it, ${counts.typical} within it, ${counts.above} above it.`}
       >
         <span className="strip-band" style={{ left: `${pos(low)}%`, width: `${pos(high) - pos(low)}%` }} />
         {dots.map(({ col, row, kind }, i) => (
@@ -136,8 +139,14 @@ function Strip({ estimate, typicalError, items }: { estimate: number; typicalErr
           </span>
         </span>
         <span className="strip-key">
-          <span className="dot is-below" /> cheaper than expected <span className="dot is-typical" /> as expected{' '}
-          <span className="dot is-above" /> pricier
+          <span className="dot is-below" /> below the range <span className="dot is-typical" /> within it{' '}
+          <span className="dot is-above" /> above it
+          {counts.unusual > 0 && (
+            <>
+              {' '}
+              <span className="dot is-unusual" /> ad looks wrong
+            </>
+          )}
         </span>
       </figcaption>
     </figure>
@@ -146,13 +155,17 @@ function Strip({ estimate, typicalError, items }: { estimate: number; typicalErr
 
 export function RentSentence({
   ready,
+  serverDown,
   locations,
   typicalError,
+  listingCount,
   onShowListings,
 }: {
   ready: boolean;
+  serverDown: boolean;
   locations: Record<City, string[]> | null;
   typicalError: number;
+  listingCount: number | null;
   onShowListings: (f: ListingFilterRequest) => void;
 }) {
   const [city, setCity] = useState<City>('Lucknow');
@@ -164,6 +177,7 @@ export function RentSentence({
   const [lowConfidence, setLowConfidence] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [comparables, setComparables] = useState<{ items: Item[]; total: number } | null>(null);
+  const [reload, setReload] = useState(0);
 
   const areaNum = Number(area);
   const areaValid = Number.isFinite(areaNum) && areaNum >= 50 && areaNum <= 20000;
@@ -173,39 +187,41 @@ export function RentSentence({
   // Re-estimate as the sentence changes (debounced)
   useEffect(() => {
     if (!ready || !areaValid || !locality) return;
-    let cancelled = false;
+    const ctrl = new AbortController();
     const t = setTimeout(() => {
       api
-        .predict({ city, location: locality, bhk: Number(bhk), area: areaNum, furnishing })
+        .predict({ city, location: locality, bhk: Number(bhk), area: areaNum, furnishing }, ctrl.signal)
         .then((r) => {
-          if (cancelled) return;
           setEstimate(Number(r.prediction.replace(/[^\d.]/g, '')));
           setLowConfidence(r.low_confidence ? r.note || 'Few listings here.' : null);
           setError('');
         })
-        .catch((e) => !cancelled && setError(e.message));
+        .catch((e) => !(e instanceof CancelledError) && setError(e.message));
     }, 300);
     return () => {
-      cancelled = true;
+      ctrl.abort();
       clearTimeout(t);
     };
-  }, [ready, city, locality, bhk, furnishing, areaNum, areaValid]);
+  }, [ready, city, locality, bhk, furnishing, areaNum, areaValid, reload]);
 
   // Every real asking rent for the same locality, BHK and a similar size
   useEffect(() => {
     if (!ready || !locality || !areaValid) return;
-    let cancelled = false;
+    const ctrl = new AbortController();
     const t = setTimeout(() => {
       api
-        .comparables({ city, locality, bhk: bhkFilter, furnishing, min_area: String(minArea), max_area: String(maxArea) })
-        .then((r) => !cancelled && setComparables({ items: r.items, total: r.count }))
-        .catch(() => !cancelled && setComparables(null));
+        .comparables(
+          { city, locality, bhk: bhkFilter, furnishing, min_area: String(minArea), max_area: String(maxArea) },
+          ctrl.signal,
+        )
+        .then((r) => setComparables({ items: r.items, total: r.count }))
+        .catch((e) => !(e instanceof CancelledError) && setComparables(null));
     }, 300);
     return () => {
-      cancelled = true;
+      ctrl.abort();
       clearTimeout(t);
     };
-  }, [ready, city, locality, bhkFilter, furnishing, minArea, maxArea, areaValid]);
+  }, [ready, city, locality, bhkFilter, furnishing, minArea, maxArea, areaValid, reload]);
 
   const shown = useTween(estimate === null ? null : roundRent(estimate));
 
@@ -235,11 +251,22 @@ export function RentSentence({
     </p>
   );
   const sqft = (n: number) => n.toLocaleString('en-IN');
+  const settled = ready && areaValid && estimate !== null && !error;
+  // One announcement per settled answer, instead of every frame of the number animating
+  const announcement = settled
+    ? `About ${rupees(roundRent(estimate))} a month. Expected range ${rupees(roundRent(estimate * (1 - typicalError)))} to ${rupees(roundRent(estimate * (1 + typicalError)))}.${!comparables ? '' : comparables.total === 0 ? ' No similar flats are listed.' : ` ${comparables.total} similar ${comparables.total === 1 ? 'flat' : 'flats'} listed.`}`
+    : '';
 
   return (
     <section className="hero" aria-labelledby="hero-heading">
       <div className="hero-main">
-        <h1 className="sentence" id="hero-heading">
+        <h1 className="kicker" id="hero-heading">
+          Rent check for Lucknow and Noida
+          <span className="kicker-meta">
+            A model trained on {(listingCount ?? 4196).toLocaleString('en-IN')} real rental listings
+          </span>
+        </h1>
+        <p className="sentence" role="group" aria-labelledby="hero-heading">
           A{' '}
           <Token
             label="Bedrooms"
@@ -278,25 +305,52 @@ export function RentSentence({
             />
           </span>{' '}
           sq ft, should rent for about{' '}
-          <output className="sentence-price" aria-live="polite">
-            {!ready || shown === null ? '…' : rupees(roundRent(shown))}
+          <output className="sentence-price">
+            {!ready || !areaValid || shown === null ? (
+              '…'
+            ) : (
+              <>
+                <span aria-hidden="true">{rupees(roundRent(shown))}</span>
+                <span className="visually-hidden">{estimate !== null && rupees(roundRent(estimate))}</span>
+              </>
+            )}
           </output>{' '}
           a month.
-        </h1>
-        <p className="hint">Change any underlined word to check another flat in Lucknow or Noida.</p>
+        </p>
+        <p className="hint">Change any underlined word to check another flat.</p>
+        <p className="visually-hidden" role="status">
+          {announcement}
+        </p>
       </div>
 
       <div className="hero-foot">
-        {!ready && (
-          <p className="status-line">
-            <span className="pulse" aria-hidden="true" /> Starting the server. Free hosting sleeps when idle, so the
-            first answer can take up to a minute.
-          </p>
+        {(!ready || (areaValid && !error && (estimate === null || comparables === null))) && (
+          <div className="comparables is-placeholder">
+            {serverDown ? (
+              <p className="status-line is-error">The rent check needs the server, and it isn't responding.</p>
+            ) : !ready ? (
+              <p className="status-line">
+                <span className="pulse" aria-hidden="true" /> Starting the server. Free hosting sleeps when idle, so
+                the first answer can take up to a minute.
+              </p>
+            ) : (
+              <p className="status-line">
+                <span className="pulse" aria-hidden="true" /> Checking similar flats…
+              </p>
+            )}
+          </div>
         )}
         {ready && !areaValid && <p className="status-line is-error">Enter an area between 50 and 20,000 sq ft.</p>}
-        {ready && error && <p className="status-line is-error">{error}</p>}
+        {ready && error && (
+          <p className="status-line is-error">
+            {error}{' '}
+            <button className="text-button" onClick={() => setReload((r) => r + 1)}>
+              Try again
+            </button>
+          </p>
+        )}
 
-        {ready && areaValid && estimate !== null && !error && (
+        {settled && comparables && (
           <>
             {lowConfidence && <p className="note">{lowConfidence}</p>}
             {comparables && comparables.total > 0 ? (

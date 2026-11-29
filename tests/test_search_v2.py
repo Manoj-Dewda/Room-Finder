@@ -47,8 +47,16 @@ def test_locality_filter_is_exact_and_case_insensitive(client):
 
 @pytest.mark.parametrize('sort, key, reverse', [('price_asc', 'price', False), ('price_desc', 'price', True)])
 def test_price_sorts(client, sort, key, reverse):
-    prices = [r[key] for r in get(client, sort=sort, limit=50, city='Noida').get_json()['results']]
-    assert prices == sorted(prices, reverse=reverse)
+    results = get(client, sort=sort, limit=50, city='Noida').get_json()['results']
+    flags = [r['unusual'] for r in results]
+    assert flags == sorted(flags)  # probably-wrong ads after the real ones
+    real = [r[key] for r in results if not r['unusual']]
+    assert real == sorted(real, reverse=reverse)
+
+
+def test_price_asc_does_not_lead_with_unusual_ads(client):
+    results = get(client, sort='price_asc', limit=50).get_json()['results']
+    assert results and not any(r['unusual'] for r in results)
 
 
 def test_value_sort_puts_most_below_estimate_first(client):

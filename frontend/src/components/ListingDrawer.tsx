@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, parseJson, type Listing, type ListingDetails } from '../api';
+import { api, CancelledError, parseJson, type Listing, type ListingDetails } from '../api';
 import { formatArea, formatFurnishing, rupees, shortTitle, verdict } from '../lib/rent';
 import { Gauge, Stamp } from './Gauge';
 
 const HIDDEN_FACTS = new Set(['Project Name', 'Built up area', 'Furnishing']); // already shown above
 const MONEY_FACTS = new Set(['Security', 'Brokerage', 'Maintenance']);
+
+/** Values the source site uses for "not given": skip them rather than print "null year" */
+const isBlank = (v: string) => !v.trim() || /^(-+|n\/?a|na|none)$/i.test(v.trim()) || /\bnull\b/i.test(v);
 
 const formatFact = (key: string, value: string) => {
   const v = value.replace('Access Zero Brokerage Properties', '').trim();
@@ -28,26 +31,33 @@ export function ListingDrawer({
   const closeRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    let cancelled = false;
+    const ctrl = new AbortController();
     setDetails(null);
     setError('');
     api
-      .details(listing.id)
-      .then((d) => !cancelled && setDetails(d))
-      .catch((e) => !cancelled && setError(e.status === 404 ? 'More details aren’t available for this listing.' : e.message));
-    return () => {
-      cancelled = true;
-    };
+      .details(listing.id, ctrl.signal)
+      .then(setDetails)
+      .catch((e) => {
+        if (e instanceof CancelledError) return;
+        setError(e.status === 404 ? 'More details aren’t available for this listing.' : e.message);
+      });
+    return () => ctrl.abort();
   }, [listing.id]);
 
-  // Modal behaviour: Escape closes, focus moves in and stays in, page behind doesn't scroll
+  // Modal behaviour: Escape closes, focus moves in and stays in, the page behind is inert and doesn't scroll
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
+    const behind = Array.from(
+      document.querySelectorAll<HTMLElement>('#root > :not(main), main > :not(#listings), #listings > :not(.drawer-backdrop)'),
+    );
+    behind.forEach((el) => (el.inert = true));
     closeRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
       if (e.key === 'Tab' && panelRef.current) {
-        const focusable = panelRef.current.querySelectorAll<HTMLElement>('button, a[href], [tabindex]:not([tabindex="-1"])');
+        const focusable = panelRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+        );
         const first = focusable[0];
         const last = focusable[focusable.length - 1];
         if (e.shiftKey && document.activeElement === first) {
@@ -64,13 +74,14 @@ export function ListingDrawer({
     return () => {
       document.removeEventListener('keydown', onKey);
       document.body.style.overflow = '';
+      behind.forEach((el) => (el.inert = false));
       previous?.focus();
     };
   }, [onClose]);
 
   const highlights = parseJson<string[]>(details?.highlights ?? null, []);
   const facts = Object.entries(parseJson<Record<string, string>>(details?.table_data ?? null, {}))
-    .filter(([k, v]) => v && v.trim() && !HIDDEN_FACTS.has(k))
+    .filter(([k, v]) => v && !isBlank(v) && !HIDDEN_FACTS.has(k))
     .map(([k, v]) => [k, formatFact(k, v)] as const);
   const place = [listing.location, listing.city].filter(Boolean).join(', ');
   const name = listing.subtitle || `${shortTitle(listing.title)} in ${listing.location}`;
@@ -96,7 +107,15 @@ export function ListingDrawer({
         </div>
 
         {listing.first_image_url && (
-          <img className="drawer-photo" src={listing.first_image_url} alt="" referrerPolicy="no-referrer" />
+          <img
+            className="drawer-photo"
+            src={listing.first_image_url}
+            alt={`Photo from the ad for ${name}`}
+            width={720}
+            height={450}
+            decoding="async"
+            referrerPolicy="no-referrer"
+          />
         )}
 
         <div className="drawer-body">

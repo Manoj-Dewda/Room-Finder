@@ -429,10 +429,11 @@ def search_rooms():
                 return jsonify({'error': 'budget must be a positive number'}), 400
 
         filtered_df = df[mask]
+        # Price sorts put ads flagged as probably wrong (a ₹2,000 "flat") after the real ones
         if params['sort'] == 'price_asc':
-            filtered_df = filtered_df.sort_values('price', kind='stable')
+            filtered_df = filtered_df.sort_values(['unusual', 'price'], kind='stable')
         elif params['sort'] == 'price_desc':
-            filtered_df = filtered_df.sort_values('price', ascending=False, kind='stable')
+            filtered_df = filtered_df.sort_values(['unusual', 'price'], ascending=[True, False], kind='stable')
         elif params['sort'] == 'value':
             # Furthest below the model's estimate first; listings without an estimate last
             filtered_df = filtered_df.sort_values('_value', kind='stable', na_position='last')

@@ -25,6 +25,8 @@ export function ListingCard({
           <img
             src={listing.first_image_url}
             alt=""
+            width={720}
+            height={450}
             loading="lazy"
             decoding="async"
             referrerPolicy="no-referrer"

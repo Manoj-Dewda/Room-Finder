@@ -13,6 +13,8 @@ export interface Filters {
   page: number;
 }
 
+export const DEFAULT_SORT: Sort = '';
+
 export const SORTS: { value: Sort; text: string }[] = [
   { value: '', text: 'Default order' },
   { value: 'value', text: 'Best value first' },
@@ -31,14 +33,15 @@ export function filtersFromUrl(): Filters {
     furnishing: q.get('furnishing') || '',
     area: /^\d+-\d+$/.test(q.get('area') || '') ? q.get('area')! : '',
     budget: q.get('budget') || '',
-    sort: sort && SORTS.some((s) => s.value === sort) ? sort : '',
+    sort: sort && SORTS.some((s) => s.value === sort) ? sort : DEFAULT_SORT,
     page: 1,
   };
 }
 
 export function writeUrl(f: Filters) {
   const q = new URLSearchParams();
-  (['city', 'q', 'locality', 'bhk', 'furnishing', 'area', 'budget', 'sort'] as const).forEach((k) => f[k] && q.set(k, f[k]));
+  (['city', 'q', 'locality', 'bhk', 'furnishing', 'area', 'budget'] as const).forEach((k) => f[k] && q.set(k, f[k]));
+  if (f.sort !== DEFAULT_SORT) q.set('sort', f.sort);
   const qs = q.toString();
   window.history.replaceState(null, '', `${qs ? `?${qs}` : window.location.pathname}${window.location.hash}`);
 }

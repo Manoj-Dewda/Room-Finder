@@ -76,16 +76,25 @@ export interface ModelInfo {
 export class ApiError extends Error {
   status: number;
   suggestions: string[];
-  constructor(message: string, status: number, suggestions: string[] = []) {
+  /** The request never reached the server (offline, DNS, refused), as opposed to a slow answer. */
+  unreachable: boolean;
+  constructor(message: string, status: number, suggestions: string[] = [], unreachable = false) {
     super(message);
     this.status = status;
     this.suggestions = suggestions;
+    this.unreachable = unreachable;
   }
 }
+
+/** Thrown when the caller cancelled the request (a newer one replaced it); callers ignore it. */
+export class CancelledError extends Error {}
 
 async function request<T>(path: string, init?: RequestInit, timeoutMs = 20000): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const outer = init?.signal;
+  const cancel = () => controller.abort();
+  outer?.addEventListener('abort', cancel);
   try {
     const resp = await fetch(`${API_URL}${path}`, { ...init, signal: controller.signal });
     const body = await resp.json().catch(() => ({}));
@@ -99,25 +108,28 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs = 20000): 
     return body as T;
   } catch (err) {
     if (err instanceof ApiError) throw err;
+    if (outer?.aborted) throw new CancelledError('cancelled');
     if ((err as Error).name === 'AbortError') throw new ApiError('The server took too long to answer.', 0);
-    throw new ApiError("Couldn't reach the server. Check your connection and try again.", 0);
+    throw new ApiError("Couldn't reach the server. Check your connection and try again.", 0, [], true);
   } finally {
     clearTimeout(timer);
+    outer?.removeEventListener('abort', cancel);
   }
 }
 
 export const api = {
   health: (timeoutMs?: number) => request<{ status: string; listings: number }>('/health', undefined, timeoutMs),
 
-  search: (params: SearchParams) => {
+  search: (params: SearchParams, signal?: AbortSignal) => {
     const qs = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
       if (v !== undefined && v !== '') qs.set(k, String(v));
     });
-    return request<SearchResponse>(`/search?${qs}`);
+    return request<SearchResponse>(`/search?${qs}`, { signal });
   },
 
-  details: (id: string) => request<ListingDetails>(`/property-details?id=${encodeURIComponent(id)}`),
+  details: (id: string, signal?: AbortSignal) =>
+    request<ListingDetails>(`/property-details?id=${encodeURIComponent(id)}`, { signal }),
 
   locations: () => request<Record<City, string[]>>('/locations'),
 
@@ -128,15 +140,20 @@ export const api = {
     furnishing: string;
     min_area: string;
     max_area: string;
-  }) =>
+  }, signal?: AbortSignal) =>
     request<{ count: number; items: { price: number; estimate: number | null; unusual: boolean }[] }>(
       `/comparables?${new URLSearchParams(params)}`,
+      { signal },
     ),
 
   modelInfo: () => request<ModelInfo>('/model-info'),
 
-  predict: (input: { city: string; location: string; bhk: number; area: number; furnishing: Furnishing }) =>
+  predict: (
+    input: { city: string; location: string; bhk: number; area: number; furnishing: Furnishing },
+    signal?: AbortSignal,
+  ) =>
     request<Prediction>('/predict', {
+      signal,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),

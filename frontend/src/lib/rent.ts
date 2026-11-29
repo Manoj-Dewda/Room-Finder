@@ -50,9 +50,9 @@ export function verdict(
       answer: `This rent is far from what similar flats ask (estimate ${rupees(roundRent(estimate))}), so the ad may contain a mistake.`,
     };
   if (price < low)
-    return { kind: 'below', diff, low, high, stamp: `${rupees(-diff)} under`, answer: `Cheaper than expected: ${rupees(-diff)} under the estimate.` };
+    return { kind: 'below', diff, low, high, stamp: `${rupees(-diff)} under`, answer: `Cheaper than expected for a flat like this (estimate ${rupees(roundRent(estimate))}).` };
   if (price > high)
-    return { kind: 'above', diff, low, high, stamp: `${rupees(diff)} over`, answer: `Pricier than expected: ${rupees(diff)} over the estimate.` };
+    return { kind: 'above', diff, low, high, stamp: `${rupees(diff)} over`, answer: `Pricier than expected for a flat like this (estimate ${rupees(roundRent(estimate))}).` };
   return { kind: 'typical', diff, low, high, stamp: 'As expected', answer: 'About right for this flat.' };
 }
 
