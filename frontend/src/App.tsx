@@ -6,6 +6,9 @@ import { Method } from './components/Method';
 import { RentSentence, type ListingFilterRequest } from './components/RentSentence';
 import { useServerStatus } from './hooks/useServerStatus';
 import { DEFAULT_TYPICAL_ERROR } from './lib/rent';
+import { StatsStrip } from './components/StatsStrip';
+import { CityBrowser } from './components/CityBrowser';
+import { Favorites } from './components/Favorites';
 
 export default function App() {
   const { status, retry } = useServerStatus();
@@ -28,6 +31,12 @@ export default function App() {
     requestAnimationFrame(() => document.getElementById('listings')?.scrollIntoView({ behavior: still ? 'auto' : 'smooth' }));
   }, []);
 
+  const showCity = useCallback((city: City) => {
+    setFilters({ ...EMPTY_FILTERS, city, sort: 'value' });
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    requestAnimationFrame(() => document.getElementById('listings')?.scrollIntoView({ behavior: still ? 'auto' : 'smooth' }));
+  }, []);
+
   return (
     <>
       <a className="skip-link" href="#listings">
@@ -40,10 +49,8 @@ export default function App() {
           </a>
           <nav aria-label="Page">
             <a href="#listings">Listings</a>
+            <a href="#favourites">Favourites</a>
             <a href="#method">How it works</a>
-            <a href="https://github.com/Manoj-Dewda/Room-Finder" target="_blank" rel="noopener noreferrer">
-              Source
-            </a>
           </nav>
         </div>
       </header>
@@ -59,28 +66,53 @@ export default function App() {
         </div>
       )}
 
+      <RentSentence
+        ready={ready}
+        serverDown={status === 'down'}
+        locations={locations}
+        typicalError={typicalError}
+        listingCount={info?.training_rows ?? null}
+        onShowListings={showListings}
+      />
+
+      <StatsStrip info={info} />
+
       <main className="wrap">
-        <RentSentence
-          ready={ready}
-          serverDown={status === 'down'}
-          locations={locations}
-          typicalError={typicalError}
-          listingCount={info?.training_rows ?? null}
-          onShowListings={showListings}
-        />
+        <CityBrowser info={info} onPick={showCity} />
         <Listings ready={ready} typicalError={typicalError} filters={filters} setFilters={setFilters} />
+        <Favorites typicalError={typicalError} />
         <Method info={info} />
       </main>
 
       <footer className="colophon">
-        <div className="wrap colophon-inner">
-          <p>
-            Built by Manoj Dewda with React, Flask and scikit-learn.{' '}
+        <div className="wrap colophon-grid">
+          <div className="colophon-brand">
+            <p className="wordmark">Room Finder</p>
+            <p className="muted">
+              A rent check and listing search for Lucknow and Noida, built on public rental ads.
+            </p>
+          </div>
+          <div className="colophon-col">
+            <h3>Explore</h3>
+            <a href="#listings">Listings</a>
+            <a href="#favourites">Favourites</a>
+            <a href="#method">How the estimate works</a>
+          </div>
+          <div className="colophon-col">
+            <h3>Project</h3>
             <a href="https://github.com/Manoj-Dewda/Room-Finder" target="_blank" rel="noopener noreferrer">
-              Code on GitHub
+              Source on GitHub
             </a>
+            <a href="https://github.com/Manoj-Dewda/Room-Finder/issues" target="_blank" rel="noopener noreferrer">
+              Report an issue
+            </a>
+          </div>
+        </div>
+        <div className="wrap colophon-legal">
+          <p className="muted">
+            Built by Manoj Dewda with React, Flask and scikit-learn. Listing data and photos come from public rental
+            ads on housing.com.
           </p>
-          <p className="muted">Listing data and photos come from public rental ads on housing.com.</p>
         </div>
       </footer>
     </>

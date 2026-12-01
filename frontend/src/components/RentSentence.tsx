@@ -153,6 +153,19 @@ function Strip({ estimate, typicalError, items }: { estimate: number; typicalErr
   );
 }
 
+/** A real indexed listing's photo, used to ground the hero banner instead of a stock image. */
+function useHeroPhoto(ready: boolean) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!ready) return;
+    api
+      .search({ sort: 'value', page: 1, limit: 8 }, undefined)
+      .then((r) => setUrl(r.results.find((l) => l.first_image_url)?.first_image_url ?? null))
+      .catch(() => setUrl(null));
+  }, [ready]);
+  return url;
+}
+
 export function RentSentence({
   ready,
   serverDown,
@@ -168,6 +181,7 @@ export function RentSentence({
   listingCount: number | null;
   onShowListings: (f: ListingFilterRequest) => void;
 }) {
+  const heroPhoto = useHeroPhoto(ready);
   const [city, setCity] = useState<City>('Lucknow');
   const [locality, setLocality] = useState(DEFAULT_LOCALITY.Lucknow);
   const [bhk, setBhk] = useState('2');
@@ -259,7 +273,12 @@ export function RentSentence({
 
   return (
     <section className="hero" aria-labelledby="hero-heading">
-      <div className="hero-main">
+      <div className="hero-band">
+        {heroPhoto && (
+          <div className="hero-band-photo" style={{ backgroundImage: `url(${heroPhoto})` }} aria-hidden="true" />
+        )}
+        <div className="hero-band-scrim" aria-hidden="true" />
+        <div className="wrap hero-main">
         <h1 className="kicker" id="hero-heading">
           Rent check for Lucknow and Noida
           <span className="kicker-meta">
@@ -321,8 +340,10 @@ export function RentSentence({
         <p className="visually-hidden" role="status">
           {announcement}
         </p>
+        </div>
       </div>
 
+      <div className="wrap">
       <div className="hero-foot">
         {(!ready || (areaValid && !error && (estimate === null || comparables === null))) && (
           <div className="comparables is-placeholder">
@@ -394,6 +415,7 @@ export function RentSentence({
             )}
           </>
         )}
+      </div>
       </div>
     </section>
   );

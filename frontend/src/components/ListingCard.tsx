@@ -7,10 +7,14 @@ export function ListingCard({
   listing,
   typicalError,
   onOpen,
+  isFavorite,
+  onToggleFavorite,
 }: {
   listing: Listing;
   typicalError: number;
   onOpen: (l: Listing) => void;
+  isFavorite?: boolean;
+  onToggleFavorite?: (l: Listing) => void;
 }) {
   const [imageFailed, setImageFailed] = useState(false);
   const name = listing.subtitle || `${shortTitle(listing.title)} in ${listing.location}`;
@@ -32,6 +36,28 @@ export function ListingCard({
             referrerPolicy="no-referrer"
             onError={() => setImageFailed(true)}
           />
+        )}
+        {onToggleFavorite && (
+          <button
+            type="button"
+            className={`card-save${isFavorite ? ' is-saved' : ''}`}
+            aria-pressed={!!isFavorite}
+            aria-label={isFavorite ? 'Remove from favourites' : 'Save to favourites'}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleFavorite(listing);
+            }}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M12 20.1 4.9 13.2a4.9 4.9 0 0 1 0-7 4.9 4.9 0 0 1 7 0l.1.1.1-.1a4.9 4.9 0 0 1 7 0 4.9 4.9 0 0 1 0 7Z"
+                fill={isFavorite ? 'currentColor' : 'none'}
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
         )}
       </div>
       <div className="card-body">

@@ -4,6 +4,7 @@ import { EMPTY_FILTERS, SORTS, splitArea, writeUrl, type Filters } from '../lib/
 import { formatFurnishing } from '../lib/rent';
 import { ListingCard } from './ListingCard';
 import { ListingDrawer } from './ListingDrawer';
+import { useFavorites } from '../hooks/useFavorites';
 
 const PAGE_SIZE = 12;
 const BUDGETS = ['', '10000', '15000', '20000', '30000', '50000', '100000'];
@@ -19,6 +20,7 @@ export function Listings({
   filters: Filters;
   setFilters: (f: Filters) => void;
 }) {
+  const { isSaved, toggle } = useFavorites();
   const [query, setQuery] = useState(filters.q);
   const [results, setResults] = useState<Listing[]>([]);
   const [total, setTotal] = useState<number | null>(null);
@@ -285,7 +287,14 @@ export function Listings({
       {!error && results.length > 0 && (
         <div className={`grid${loading && page === 1 ? ' is-loading' : ''}`} aria-busy={loading && page === 1}>
           {results.map((l) => (
-            <ListingCard key={l.id} listing={l} typicalError={typicalError} onOpen={setOpen} />
+            <ListingCard
+              key={l.id}
+              listing={l}
+              typicalError={typicalError}
+              onOpen={setOpen}
+              isFavorite={isSaved(l.id)}
+              onToggleFavorite={toggle}
+            />
           ))}
         </div>
       )}

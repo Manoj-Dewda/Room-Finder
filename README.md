@@ -30,6 +30,10 @@ GitHub Actions · Vercel (frontend) · Render (API)
   the URL, so searches can be shared.
 - **Listing details** in a drawer: amenities, deposit, floor, lease type and a
   link to the original ad.
+- **Favourites.** Save any listing with a tap and come back to it later — kept
+  in the browser's storage, no account needed.
+- **Browse by city** and a live stats strip (training rows, typical error,
+  cities covered) on the homepage.
 - **Built for free hosting:** the site detects a sleeping API and says so
   instead of hanging. Accessible (axe: no WCAG A/AA violations), keyboard
   navigable, responsive, dark mode.
